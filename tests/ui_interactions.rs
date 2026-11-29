@@ -1,4 +1,4 @@
-//! Exercise the actual Slint components without a graphical session.
+//! Exercise separate note windows with Slint's headless software renderer.
 
 use std::cell::RefCell;
 use std::io::Write;
@@ -9,32 +9,14 @@ use i_slint_backend_testing::{
     ElementHandle, TestingBackend, TestingBackendOptions, mock_elapsed_time,
 };
 use slint::platform::{Key, PointerEventButton, WindowEvent};
-use slint::{ComponentHandle, LogicalPosition, LogicalSize, Model, Timer, VecModel};
+use slint::{ComponentHandle, LogicalPosition};
 use sticky_notes::app::Application;
-use sticky_notes::ui::{self, AppWindow, NoteData};
+use sticky_notes::ui::{Desktop, NoteWindow};
 
 fn tick() {
     mock_elapsed_time(Duration::from_millis(1));
 }
-
-fn pointer(window: &AppWindow, x: f32, y: f32, pressed: Option<bool>) {
-    let position = LogicalPosition::new(x, y);
-    let button = PointerEventButton::Left;
-    window.window().dispatch_event(match pressed {
-        Some(true) => WindowEvent::PointerPressed { position, button },
-        Some(false) => WindowEvent::PointerReleased { position, button },
-        None => WindowEvent::PointerMoved { position },
-    });
-    tick();
-}
-
-fn click(window: &AppWindow, x: f32, y: f32) {
-    pointer(window, x, y, None);
-    pointer(window, x, y, Some(true));
-    pointer(window, x, y, Some(false));
-}
-
-fn key(window: &AppWindow, text: impl Into<slint::SharedString>) {
+fn key(window: &NoteWindow, text: impl Into<slint::SharedString>) {
     let text = text.into();
     window
         .window()
@@ -44,8 +26,7 @@ fn key(window: &AppWindow, text: impl Into<slint::SharedString>) {
         .dispatch_event(WindowEvent::KeyReleased { text });
     tick();
 }
-
-fn shortcut(window: &AppWindow, letter: &str, shift: bool) {
+fn shortcut(window: &NoteWindow, letter: impl Into<slint::SharedString>, shift: bool) {
     window.window().dispatch_event(WindowEvent::KeyPressed {
         text: Key::Control.into(),
     });
@@ -65,16 +46,26 @@ fn shortcut(window: &AppWindow, letter: &str, shift: bool) {
     });
     tick();
 }
-
-fn type_text(window: &AppWindow, text: &str) {
+fn type_text(window: &NoteWindow, text: &str) {
     for c in text.chars() {
         key(window, c.to_string());
     }
 }
-
-// Optional visual fixtures: no personal notes are ever loaded or modified.
-// STICKY_NOTES_SCREENSHOT_DIR=/tmp/sticky-notes-preview cargo test --test ui_interactions
-fn snapshot(window: &AppWindow, name: &str) {
+fn click(window: &NoteWindow, x: f32, y: f32) {
+    let position = LogicalPosition::new(x, y);
+    let button = PointerEventButton::Left;
+    window
+        .window()
+        .dispatch_event(WindowEvent::PointerMoved { position });
+    window
+        .window()
+        .dispatch_event(WindowEvent::PointerPressed { position, button });
+    window
+        .window()
+        .dispatch_event(WindowEvent::PointerReleased { position, button });
+    tick();
+}
+fn snapshot(window: &NoteWindow, name: &str) {
     let Some(directory) = std::env::var_os("STICKY_NOTES_SCREENSHOT_DIR") else {
         return;
     };
@@ -90,229 +81,187 @@ fn snapshot(window: &AppWindow, name: &str) {
 }
 
 #[test]
-fn note_interactions_and_visual_fixtures() {
+fn independent_window_lifecycle_and_editing() {
     slint::platform::set_platform(Box::new(TestingBackend::new(TestingBackendOptions {
         mock_time: true,
         renderer_name: Some("software".into()),
         ..Default::default()
     })))
     .unwrap();
+    let saved = Rc::new(RefCell::new(Vec::new()));
+    let sink = saved.clone();
+    let app = Rc::new(RefCell::new(Application::new(
+        Vec::new(),
+        1,
+        Box::new(move |notes, _| {
+            *sink.borrow_mut() = notes.to_vec();
+            true
+        }),
+    )));
+    let desktop = Desktop::new(app.clone(), true);
+    desktop.start().unwrap();
+    tick();
+    assert_eq!(
+        desktop.window_count(),
+        1,
+        "only a paper window, no host board"
+    );
+    let first_id = app.borrow().notes()[0].id.clone();
+    let first = desktop.window(&first_id).unwrap();
+    assert_eq!(first.window().size(), slint::PhysicalSize::new(252, 252));
+    type_text(&first, "remember the little things");
+    assert_eq!(app.borrow().notes()[0].text, "remember the little things");
 
-    let window = AppWindow::new().unwrap();
-    window.window().set_size(LogicalSize::new(1100.0, 720.0));
+    // Creating a new note creates a different root Window, not another card.
+    shortcut(&first, "n", false);
+    assert_eq!(desktop.window_count(), 2);
+    let second_id = app.borrow().notes()[1].id.clone();
+    let second = desktop.window(&second_id).unwrap();
+    type_text(&second, "a second thought");
+    assert_eq!(app.borrow().notes()[1].text, "a second thought");
+    assert_eq!(first.get_text(), "remember the little things");
+
+    // Native close / Alt+F4 and the header cross must preserve stored notes.
+    click(&second, 237.0, 14.0);
+    tick();
+    assert_eq!(desktop.window_count(), 1);
+    assert_eq!(app.borrow().notes().len(), 2);
+    assert_eq!(saved.borrow().len(), 2);
+    first.invoke_show_all_requested();
+    tick();
+    assert_eq!(desktop.window_count(), 2);
+    assert_eq!(
+        desktop.window(&second_id).unwrap().get_text(),
+        "a second thought"
+    );
+
+    // Existing editors keep their native undo history across other window changes.
+    first.invoke_focus_editor();
+    shortcut(&first, "z", false);
+    assert_ne!(app.borrow().notes()[0].text, "remember the little things");
+    shortcut(&first, "z", true);
+
+    first.invoke_pin_changed(false);
+    assert!(!first.get_pinned());
+    assert!(!app.borrow().notes()[0].pinned);
+    assert!(desktop.window(&second_id).unwrap().get_pinned());
+    first.invoke_pin_changed(true);
+
+    // The same color swatches remain available without a background window.
+    first.set_controls_active(true);
+    click(&first, 207.0, 14.0);
+    snapshot(&first, "note-options");
+    click(&first, 105.0, 78.0);
+    assert_eq!(app.borrow().notes()[0].color, 2);
+
+    // Deletion is explicit and separate from closing; undo restores a new window.
+    desktop
+        .window(&second_id)
+        .unwrap()
+        .invoke_delete_requested();
+    tick();
+    assert_eq!(desktop.window_count(), 1);
+    assert_eq!(app.borrow().notes().len(), 1);
+    assert!(first.get_can_undo_delete());
+    shortcut(&first, "t", true);
+    assert_eq!(desktop.window_count(), 2);
+    assert_eq!(
+        desktop.window(&second_id).unwrap().get_text(),
+        "a second thought"
+    );
+
+    // Size changes affect only the selected native window.
+    first.invoke_resized(310.0, 360.0);
+    tick();
+    assert_eq!(first.window().size(), slint::PhysicalSize::new(310, 360));
+    assert_eq!(
+        desktop.window(&second_id).unwrap().window().size(),
+        slint::PhysicalSize::new(252, 252)
+    );
+    first.invoke_focus_editor();
+    shortcut(&first, "a", false);
+    type_text(
+        &first,
+        "A little reminder\n\nKeep the things that matter\nclose at hand.\n\nOne thought at a time.",
+    );
+    snapshot(&first, "floating-note");
+
+    // Long text scrolls within its paper, not a desktop-sized invisible window.
+    let editor = ElementHandle::find_by_accessible_label(&first, "Note text")
+        .next()
+        .unwrap();
+    let top = editor.absolute_position().y;
+    shortcut(&first, "a", false);
+    type_text(&first, &"another line\n".repeat(40));
+    assert!(editor.absolute_position().y < top - 100.0);
+    shortcut(&first, Key::Home, false);
+    assert!((editor.absolute_position().y - top).abs() < 1.0);
+
+    // Closing the final window exits without deleting anything. A new session
+    // reopens each note at its own saved position and size.
+    assert!(desktop.save());
+    let records = saved.borrow().clone();
+    desktop.quit();
+    assert_eq!(desktop.window_count(), 0);
+    let next_id = 100;
+    let restarted = Desktop::new(
+        Rc::new(RefCell::new(Application::new(
+            records.clone(),
+            next_id,
+            Box::new(|_, _| true),
+        ))),
+        true,
+    );
+    restarted.start().unwrap();
+    tick();
+    assert_eq!(restarted.window_count(), records.len());
+    assert_eq!(
+        restarted.window(&first_id).unwrap().window().size(),
+        slint::PhysicalSize::new(310, 360)
+    );
+    restarted.quit();
+
+    // Deleting the last note leaves Undo delete reachable instead of a hidden process.
     let app = Rc::new(RefCell::new(Application::new(
         Vec::new(),
         1,
         Box::new(|_, _| true),
     )));
-    let model = Rc::new(VecModel::<NoteData>::default());
-    let timer = Rc::new(Timer::default());
-    ui::bind(&window, &app, &model, &timer);
-    window.show().unwrap();
+    let desktop = Desktop::new(app.clone(), true);
+    desktop.start().unwrap();
+    let id = app.borrow().notes()[0].id.clone();
+    desktop.delete_note(&id);
     tick();
-    snapshot(&window, "empty");
+    assert_eq!(desktop.window_count(), 1);
+    assert!(app.borrow().can_undo_delete());
+    desktop.undo_delete().unwrap();
+    assert_eq!(desktop.window_count(), 2);
+    desktop.quit();
 
-    click(&window, 1020.0, 24.0);
-    assert_eq!(app.borrow().notes().len(), 1);
-    let first = app.borrow().notes()[0].clone();
-    type_text(&window, "remember the little things");
-    assert_eq!(
-        app.borrow().notes()[0].text,
-        "remember the little things",
-        "new notes must focus their editor"
-    );
-
-    // Header drags must remain captured while their model coordinates change.
-    let (x, y) = (first.x + 100.0, first.y + 48.0 + 12.0);
-    pointer(&window, x, y, None);
-    pointer(&window, x, y, Some(true));
-    pointer(&window, x + 40.0, y + 20.0, None);
-    pointer(&window, x + 70.0, y + 35.0, None);
-    pointer(&window, x + 70.0, y + 35.0, Some(false));
-    let moved = app.borrow().notes()[0].clone();
-    assert_eq!((moved.x, moved.y), (first.x + 70.0, first.y + 35.0));
-
-    let (x, y) = (
-        moved.x + moved.width - 5.0,
-        moved.y + moved.height + 48.0 - 5.0,
-    );
-    pointer(&window, x, y, None);
-    pointer(&window, x, y, Some(true));
-    pointer(&window, x + 60.0, y + 40.0, None);
-    pointer(&window, x + 90.0, y + 60.0, None);
-    pointer(&window, x + 90.0, y + 60.0, Some(false));
-    assert_eq!(
-        (
-            app.borrow().notes()[0].width,
-            app.borrow().notes()[0].height
-        ),
-        (moved.width + 90.0, moved.height + 60.0)
-    );
-
-    // Shortcuts also work while a TextInput has focus.
-    shortcut(&window, "n", false);
-    assert_eq!(app.borrow().notes().len(), 2);
-    type_text(&window, "a second thought");
-    let second = app.borrow().notes()[1].clone();
-    assert_eq!(second.text, "a second thought");
-
-    // Each note has its own working new/delete controls.
-    click(&window, second.x + 15.0, second.y + 48.0 + 14.0);
-    assert_eq!(app.borrow().notes().len(), 3);
-    let third = app.borrow().notes()[2].clone();
-    click(&window, third.x + third.width - 15.0, third.y + 48.0 + 14.0);
-    assert_eq!(app.borrow().notes().len(), 2);
-
-    window.invoke_delete_requested(second.id.clone().into());
-    tick();
-    assert!(window.get_can_undo_delete());
-    shortcut(&window, "t", true);
-    assert_eq!(app.borrow().notes().len(), 2);
-    assert_eq!(app.borrow().notes()[1].text, second.text);
-
-    // Creating/deleting other rows must not erase the first editor's undo stack.
-    click(&window, moved.x + 20.0, moved.y + 48.0 + 50.0);
-    shortcut(&window, "z", false);
-    assert_ne!(app.borrow().notes()[0].text, "remember the little things");
-    shortcut(&window, "z", true);
-    let notes = app.borrow();
-    assert_eq!(
-        notes.notes()[0].z,
-        notes.notes().iter().map(|n| n.z).max().unwrap()
-    );
-    drop(notes);
-
-    // The color menu replaces the permanently visible row of circles.
-    let resized = app.borrow().notes()[0].clone();
-    click(
-        &window,
-        resized.x + resized.width - 44.0,
-        resized.y + 48.0 + 14.0,
-    );
-    snapshot(&window, "color-menu");
-    click(
-        &window,
-        resized.x + 24.0 + (resized.width - 16.0) / 6.0 * 2.0,
-        resized.y + 48.0 + 28.0 + 51.0,
-    );
-    assert_eq!(app.borrow().notes()[0].color, 2);
-
-    // More notes than the viewport can hold are revealed, rather than lost below it.
-    for _ in 0..12 {
-        window.invoke_create_requested();
-        tick();
-    }
-    assert!(window.get_content_height() > 720.0);
-    let last = app.borrow().notes().last().unwrap().id.clone();
-    type_text(&window, "still reachable");
-    assert_eq!(app.borrow().notes().last().unwrap().text, "still reachable");
-    assert_eq!(window.get_active_id(), last);
-    let editor = ElementHandle::find_by_accessible_label(&window, "Note text")
-        .find(|e| e.accessible_value().is_some_and(|v| v == "still reachable"))
-        .unwrap();
-    assert!(editor.absolute_position().y >= 48.0);
-    assert!(editor.absolute_position().y < 720.0);
-
-    // Long text scrolls inside its paper, and Ctrl+Home brings its beginning back.
-    let top = editor.absolute_position().y;
-    shortcut(&window, "a", false);
-    type_text(&window, &"another line\n".repeat(30));
-    assert!(editor.absolute_position().y < top - 100.0);
-    window.window().dispatch_event(WindowEvent::KeyPressed {
-        text: Key::Control.into(),
-    });
-    key(&window, Key::Home);
-    window.window().dispatch_event(WindowEvent::KeyReleased {
-        text: Key::Control.into(),
-    });
-    tick();
-    assert!((editor.absolute_position().y - top).abs() < 1.0);
-
-    // Scrolling the workspace must not require dragging (or moving) a note.
-    window
-        .window()
-        .dispatch_event(WindowEvent::PointerScrolled {
-            position: LogicalPosition::new(1080.0, 600.0),
-            delta_x: 0.0,
-            delta_y: 10_000.0,
-        });
-    tick();
-    let first_editor = ElementHandle::find_by_accessible_label(&window, "Note text")
-        .next()
-        .unwrap();
-    assert!(first_editor.absolute_position().y >= 48.0);
-
-    // A small, deterministic composition for reviewing the new appearance.
-    while app.borrow().notes().len() > 3 {
-        let id = app.borrow().notes().last().unwrap().id.clone();
-        window.invoke_delete_requested(id.into());
-        tick();
-    }
-    let ids: Vec<_> = app.borrow().notes().iter().map(|n| n.id.clone()).collect();
-    let fixtures = [
-        (
-            0,
-            "A little reminder\n\nKeep the things that matter\nclose at hand.\n\nOne thought at a time.",
-            82.0,
-            52.0,
-            276.0,
-            354.0,
-        ),
-        (
-            2,
-            "Today\n\nPick up a book\nTake a walk\nMake something you love",
-            434.0,
-            88.0,
-            252.0,
-            252.0,
-        ),
-        (1, "An idea for later...", 740.0, 280.0, 230.0, 208.0),
-    ];
-    for (id, (color, text, x, y, w, h)) in ids.iter().zip(fixtures) {
-        window.invoke_color_changed(id.as_str().into(), color);
-        window.invoke_text_changed(id.as_str().into(), text.into());
-        window.invoke_geometry_changed(id.as_str().into(), x, y, w, h);
-    }
-    window.set_can_undo_delete(false);
-    window.set_active_id(ids[2].as_str().into());
-    window.invoke_reveal_note(0.0, 0.0, 1000.0, 600.0);
-    mock_elapsed_time(Duration::from_millis(500));
-    snapshot(&window, "classic-notes");
-    assert!(
-        ElementHandle::find_by_accessible_label(&window, "Note text").any(|e| e
-            .accessible_value()
-            .is_some_and(|v| v.starts_with("A little reminder"))),
-        "model updates must not be disconnected by editing"
-    );
-    window.window().set_size(LogicalSize::new(560.0, 420.0));
-    tick();
-    snapshot(&window, "small-window");
-    let active_editor = ElementHandle::find_by_accessible_label(&window, "Note text")
-        .find(|e| {
-            e.accessible_value()
-                .is_some_and(|v| v == "An idea for later...")
-        })
-        .unwrap();
-    let pos = active_editor.absolute_position();
-    assert!(pos.x >= 0.0 && pos.y >= 48.0);
-    assert!(pos.x + active_editor.size().width <= 560.0);
-    window.hide().unwrap();
-    timer.stop();
-
-    // A failed save must be visible, rather than falsely claiming success.
-    let window = AppWindow::new().unwrap();
+    // Failed saves must not close, delete, or hide the only copy of a note.
     let app = Rc::new(RefCell::new(Application::new(
         Vec::new(),
         1,
         Box::new(|_, _| false),
     )));
-    let model = Rc::new(VecModel::<NoteData>::default());
-    let timer = Rc::new(Timer::default());
-    ui::bind(&window, &app, &model, &timer);
-    window.invoke_create_requested();
+    let desktop = Desktop::new(app.clone(), false);
+    desktop.start().unwrap();
+    tick();
+    let id = app.borrow().notes()[0].id.clone();
+    let window = desktop.window(&id).unwrap();
     mock_elapsed_time(Duration::from_millis(500));
-    assert!(window.get_save_error());
-    assert!(window.get_status_text().contains("Could not save"));
-    assert_eq!(model.row_count(), 1);
-    timer.stop();
+    assert!(!window.get_save_error().is_empty());
+    assert!(
+        !window.get_pin_supported(),
+        "Wayland limitations must not be hidden"
+    );
+    desktop.close_note(&id);
+    tick();
+    assert_eq!(desktop.window_count(), 1);
+    desktop.delete_note(&id);
+    tick();
+    assert_eq!(desktop.window_count(), 1);
+    assert_eq!(app.borrow().notes().len(), 1);
+    desktop.quit();
+    assert_eq!(desktop.window_count(), 1);
 }

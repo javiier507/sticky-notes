@@ -1,18 +1,28 @@
+import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { FlatButton } from "flat-button.slint";
 
 export component NoteCard inherits Rectangle {
-    in property <string> note-id;
     in-out property <string> text <=> editor.text;
     in property <int> color-index: 0;
     in property <bool> active: false;
+    in property <bool> pinned: true;
+    in property <bool> pin-supported: true;
+    in property <bool> can-undo-delete: false;
+    in property <string> save-error: "";
+    private property <bool> native-resize: false;
 
     callback text-changed(string);
     callback color-changed(int);
     callback create-requested();
+    callback close-requested();
     callback delete-requested();
+    callback undo-delete-requested();
+    callback show-all-requested();
+    callback quit-requested();
+    callback pin-changed(bool);
     callback activated();
-    callback moved(length, length);
+    callback resize-started() -> bool;
     callback resized(length, length);
 
     private property <color> paper:
@@ -29,17 +39,7 @@ export component NoteCard inherits Rectangle {
     background: @linear-gradient(180deg, root.paper.brighter(0.18) 0%, root.paper 100%);
     border-width: 1px;
     border-color: #00000030;
-    drop-shadow-blur: root.active ? 9px : 5px;
-    drop-shadow-offset-y: 3px;
-    drop-shadow-color: Theme.shadow;
     forward-focus: editor;
-
-    init => {
-        if root.active { editor.focus(); }
-    }
-    changed active => {
-        if root.active { editor.focus(); }
-    }
 
     // The header is the only drag target. Nothing steals clicks from the editor.
     header := Rectangle {
@@ -49,15 +49,12 @@ export component NoteCard inherits Rectangle {
         height: Theme.header-height - 1px;
         background: root.paper.darker(0.025);
 
-        drag := TouchArea {
-            mouse-cursor: move;
-            moved => {
-                if self.pressed {
-                    root.moved(self.mouse-x - self.pressed-x, self.mouse-y - self.pressed-y);
+        WindowMoveArea {
+            drag := TouchArea {
+                mouse-cursor: move;
+                pointer-event(event) => {
+                    if event.kind == PointerEventKind.down { root.activated(); }
                 }
-            }
-            pointer-event(event) => {
-                if event.kind == PointerEventKind.down { root.activated(); }
             }
         }
         add := FlatButton {
@@ -77,7 +74,7 @@ export component NoteCard inherits Rectangle {
             height: 100%;
             label: "···";
             font-size: 16px;
-            description: "Change note color";
+            description: "Note options";
             quiet: !root.show-controls;
             clicked => { colors.show(); }
         }
@@ -87,10 +84,10 @@ export component NoteCard inherits Rectangle {
             height: 100%;
             label: "×";
             font-size: 18px;
-            description: "Delete note";
+            description: "Close note (content is kept)";
             hover-color: #00000020;
             quiet: !root.show-controls;
-            clicked => { root.delete-requested(); }
+            clicked => { root.close-requested(); }
         }
     }
 
@@ -100,7 +97,7 @@ export component NoteCard inherits Rectangle {
         x: 7px;
         y: Theme.header-height + 6px;
         width: parent.width - 14px;
-        height: parent.height - self.y - 10px;
+        height: parent.height - self.y - (root.save-error == "" ? 10px : 48px);
         Menu {
             MenuItem { title: "Undo"; activated => { editor.undo(); } }
             MenuItem { title: "Redo"; activated => { editor.redo(); } }
@@ -145,6 +142,23 @@ export component NoteCard inherits Rectangle {
         }
     }
 
+    if root.save-error != "": Rectangle {
+        x: 1px;
+        y: parent.height - 40px;
+        width: parent.width - 2px;
+        height: 39px;
+        background: #FFF1E4;
+        Text {
+            x: 7px;
+            y: 4px;
+            width: parent.width - 14px;
+            text: root.save-error;
+            font-size: 11px;
+            color: #903D29;
+            wrap: word-wrap;
+        }
+    }
+
     // A restrained dotted grip, like the original desktop notes.
     resize-grip := TouchArea {
         x: parent.width - 14px;
@@ -153,10 +167,15 @@ export component NoteCard inherits Rectangle {
         height: 14px;
         mouse-cursor: nwse-resize;
         pointer-event(event) => {
-            if event.kind == PointerEventKind.down { root.activated(); }
+            if event.kind == PointerEventKind.down {
+                root.activated();
+                root.native-resize = root.resize-started();
+            } else if event.kind == PointerEventKind.up {
+                root.native-resize = false;
+            }
         }
         moved => {
-            if self.pressed {
+            if self.pressed && !root.native-resize {
                 root.resized(root.width + self.mouse-x - self.pressed-x,
                     root.height + self.mouse-y - self.pressed-y);
             }
@@ -182,38 +201,93 @@ export component NoteCard inherits Rectangle {
         x: 0px;
         y: Theme.header-height;
         width: root.width;
-        height: 82px;
+        height: min(270px, root.height - Theme.header-height);
         Rectangle {
             background: #FAFAF7;
             border-width: 1px;
             border-color: #00000030;
-            Text {
-                x: 12px;
-                y: 9px;
-                text: "Paper color";
-                color: Theme.ink-soft;
-                font-size: 12px;
-            }
-            HorizontalLayout {
-                x: 8px;
-                y: 32px;
-                width: parent.width - 16px;
-                height: 38px;
-                spacing: 3px;
-                for swatch[index] in [Theme.yellow, Theme.pink, Theme.blue,
-                    Theme.green, Theme.orange, Theme.lavender]: Rectangle {
-                    background: swatch;
-                    border-width: root.color-index == index ? 1px : 0px;
-                    border-color: Theme.ink-soft;
-                    FlatButton {
-                        width: 100%;
-                        height: 100%;
-                        label: root.color-index == index ? "✓" : "";
-                        description: ["Yellow", "Pink", "Blue", "Green", "Peach", "Lavender"][index];
-                        clicked => {
-                            root.color-changed(index);
-                            colors.close();
-                            editor.focus();
+            ScrollView {
+                x: 1px;
+                y: 1px;
+                width: parent.width - 2px;
+                height: parent.height - 2px;
+                content-height: 270px;
+                content-width: self.visible-width;
+                Rectangle {
+                    width: parent.visible-width;
+                    height: 270px;
+                    Text {
+                        x: 12px;
+                        y: 9px;
+                        text: "Paper color";
+                        color: Theme.ink-soft;
+                        font-size: 12px;
+                    }
+                    HorizontalLayout {
+                        x: 8px;
+                        y: 32px;
+                        width: parent.width - 16px;
+                        height: 38px;
+                        spacing: 3px;
+                        for swatch[index] in [Theme.yellow, Theme.pink, Theme.blue,
+                            Theme.green, Theme.orange, Theme.lavender]: Rectangle {
+                            background: swatch;
+                            border-width: root.color-index == index ? 1px : 0px;
+                            border-color: Theme.ink-soft;
+                            FlatButton {
+                                width: 100%;
+                                height: 100%;
+                                label: root.color-index == index ? "✓" : "";
+                                description: ["Yellow", "Pink", "Blue", "Green", "Peach", "Lavender"][index];
+                                clicked => {
+                                    root.color-changed(index);
+                                    colors.close();
+                                    editor.focus();
+                                }
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        x: 8px;
+                        y: 78px;
+                        width: parent.width - 16px;
+                        spacing: 2px;
+                        FlatButton {
+                            height: 29px;
+                            label: root.pin-supported ? (root.pinned ? "✓  Always on top" : "Always on top") : "Topmost unavailable";
+                            description: root.pin-supported ? "Always on top" : "Always on top requires XWayland on Linux";
+                            enabled: root.pin-supported;
+                            clicked => { root.pin-changed(!root.pinned); colors.close(); }
+                        }
+                        FlatButton {
+                            height: 29px;
+                            label: "Show all notes";
+                            clicked => { colors.close(); root.show-all-requested(); }
+                        }
+                        FlatButton {
+                            height: 29px;
+                            label: "Undo delete";
+                            enabled: root.can-undo-delete;
+                            clicked => { colors.close(); root.undo-delete-requested(); }
+                        }
+                        FlatButton {
+                            height: 29px;
+                            label: "Delete note";
+                            foreground: #913E36;
+                            clicked => { colors.close(); root.delete-requested(); }
+                        }
+                        Rectangle { height: 1px; background: #00000015; }
+                        FlatButton {
+                            height: 29px;
+                            label: "Save and quit";
+                            clicked => { colors.close(); root.quit-requested(); }
+                        }
+                        Text {
+                            text: "Saved only on this computer";
+                            font-size: 10px;
+                            color: Theme.ink-soft;
+                            horizontal-alignment: center;
+                            height: 21px;
                         }
                     }
                 }

@@ -1,44 +1,69 @@
 # Sticky Notes
 
-Offline sticky notes for the desktop, built with [Slint](https://slint.dev/) and Rust.
+Offline desktop sticky notes, built with [Slint](https://slint.dev/) and Rust.
 
-Classic desktop-style notes inspired by the early Windows 10 app: softly shaded paper, square corners, a slim header, and no permanent formatting or color toolbar. Everything is stored on your machine — there is no account and no network use.
+Classic paper inspired by the early Windows 10 app: soft pastel shading, square corners, and a slim header. **Every note is its own frameless desktop window**, floating over your wallpaper and other applications. There is no board, background window, or full-screen overlay to intercept clicks between notes.
 
-Notes live on a single scrollable workspace, not in independent desktop windows.
-
-## Why this exists
-
-Some Linux sticky-note apps forget or collapse window positions after a restart, so notes pile on top of each other. This app keeps notes on an in-app board and writes each note’s exact `x` / `y` / size and stacking order to a local JSON file. New notes are placed in free space; intentional overlaps are preserved on restart.
+Everything is stored on your machine. No account, cloud, or network access.
 
 ## Features
 
-- Create notes from the main toolbar or the `+` in any note's header
-- Start typing immediately; new notes focus their editor automatically
-- Drag by the header strip and resize using the dotted bottom-right grip
-- Six paper colors in the header's `···` menu
-- Scroll long notes without growing the paper; right-click for editing actions
-- Keep text selection and editing undo history when other notes are created or deleted
-- Restore the most recently deleted note with **Undo delete** (during the current session)
-- Scroll a crowded workspace; new notes are brought into view automatically
-- Debounced local autosave, visible save errors, and protection against closing after a failed save
-- No internet connection required
+- Independent, movable and resizable desktop windows
+- **Always on top** by default, switchable per note in the `···` menu
+- Native header dragging and resizing, including OS/window-manager operations
+- Six paper colors, scrolling text, right-click editing actions and text undo/redo
+- Creating or closing another note never resets the current editor's selection or undo history
+- Autosave of text, color, pin setting, desktop position, size and note stacking order
+- Support for negative monitor coordinates and DPI-scaled displays
+- Recovery of unreachable notes after a monitor is disconnected or its resolution changes
+- Visible save errors; failed saves prevent closing or hiding the only copy of a note
+- Existing JSON files from the older board-based app remain compatible
 
-## Keyboard shortcuts
+## Use
+
+Launch the app to restore your saved notes. The first launch opens one blank note.
+
+- **`+`** creates another independent window and focuses its editor.
+- **Drag the header** to move a note; drag an edge or the dotted corner to resize.
+- **`×` / `Alt+F4`** closes just that window, **keeping its content**. Closing the last window exits the app. Launching again restores all saved notes.
+- **`···` → Show all notes** reopens notes closed during the current session.
+- **`···` → Delete note** removes a note. **Undo delete** restores the last deletion during the current session. Deleting the last note opens a blank one so Undo remains accessible.
+- **`···` → Save and quit** saves and closes all windows without deleting notes.
+
+The options menu scrolls when the note is too small to display every action. Header controls appear when the note is active or its header is hovered.
+
+### Keyboard shortcuts
 
 | Shortcut | Action |
 | --- | --- |
 | `Ctrl+N` | New note |
 | `Ctrl+Shift+T` | Restore the last deleted note |
+| `Ctrl+Q` | Save and quit all notes |
+| `Alt+F4` | Close this window, keeping its content |
 | `Ctrl+Z` / `Ctrl+Shift+Z` | Undo / redo text editing |
 | `Ctrl+A`, `Ctrl+C`, `Ctrl+X`, `Ctrl+V` | Select all, copy, cut, paste |
 | `Tab` / `Shift+Tab` | Move between controls |
 
-Header controls appear on active notes or when hovering over the header.
-
 ## Requirements
 
 - Rust 1.95 or newer (`rustc --version`), as required by Slint 1.19
-- A graphical session (X11 or Wayland)
+- A graphical desktop session
+- On Linux, X11 or XWayland is recommended for reliable positioning and always-on-top
+
+### Linux: Wayland and XWayland
+
+Wayland intentionally does not expose portable absolute window placement or always-on-top requests. On Linux, the app therefore **automatically uses X11/XWayland when `DISPLAY` is available**, including GNOME Wayland sessions. Windows remain independently movable, pinned and restorable through XWayland.
+
+If X11 is unavailable, native Wayland still opens independent note windows, but the compositor decides their placement and **Always on top** is disabled. Last known desktop coordinates are not replaced with Wayland's unavailable position information.
+
+To explicitly select a window system:
+
+```bash
+STICKY_NOTES_WINDOW_SYSTEM=x11 cargo run
+STICKY_NOTES_WINDOW_SYSTEM=wayland cargo run
+```
+
+The default is `auto`. As with other desktop apps, window-manager rules can override stacking requests.
 
 ## Run
 
@@ -60,36 +85,44 @@ cargo test
 cargo clippy --all-targets -- -D warnings
 ```
 
-The interface tests use Slint's headless software renderer, including pointer drags, resizing, focus, keyboard shortcuts, color selection, scrolling, undo, and save failures. They never open your personal notes file.
+Headless interface tests cover independent window lifecycles, editing and focus, close versus delete, undo, colors, per-note pin settings, resizing, scrolling, restart and save failures. They never read or modify your personal notes.
 
-To export visual fixtures as PPM images:
+Export paper-window visual fixtures as PPM images:
 
 ```bash
 STICKY_NOTES_SCREENSHOT_DIR=/tmp/sticky-notes-preview cargo test --test ui_interactions
 ```
 
-## Data location
+An additional opt-in smoke test exercises **real native windows** on an X11/XWayland desktop:
 
-Notes are saved as JSON:
+```bash
+cargo build
+python3 tests/native_desktop.py
+```
+
+It requires Python 3, libX11 and libXtst. It temporarily opens two test notes and an unrelated test window, checks frameless top-level windows and always-on-top stacking, moves/resizes through the window manager, checks autosave, closes individual windows and verifies exact geometry after restarting. Header mouse gestures are also tested when the compositor permits XTest; GNOME Wayland can block synthetic pointer input. The test uses a temporary configuration directory, closes only its own windows, and attempts to restore the original pointer and focus.
+
+## Data location
 
 | Platform | Path |
 | --- | --- |
-| Linux | `~/.config/sticky-notes/notes.json` |
+| Linux | `~/.config/sticky-notes/notes.json` (or `$XDG_CONFIG_HOME/sticky-notes/notes.json`) |
 | macOS | `~/Library/Application Support/sticky-notes/notes.json` |
 | Windows | `%APPDATA%\sticky-notes\notes.json` |
 
-You can delete that file to start with an empty board.
+Positions are physical desktop coordinates; note sizes are logical pixels. Intentional overlaps are preserved. Older files without a pin setting default to **Always on top**. On startup, notes outside the current display layout are brought back onto a visible screen.
 
 ## Project layout
 
 | Path | Role |
 | --- | --- |
-| `app-window.slint` | Main window and board |
-| `ui/` | Note card and theme |
-| `src/app.rs` | Board logic |
-| `src/store.rs` | Load / save JSON |
-| `src/layout.rs` | Non-overlapping placement |
-| `src/ui.rs` | Slint bindings |
+| `app-window.slint` | One frameless note window |
+| `ui/` | Classic paper, editor, header and options |
+| `src/ui.rs` | Multi-window controller and lifecycle |
+| `src/native.rs` | Native window integration and Linux window-system selection |
+| `src/app.rs` | Shared note state |
+| `src/layout.rs` | Multi-monitor placement and recovery |
+| `src/store.rs` | Atomic local JSON persistence |
 
 ## License
 

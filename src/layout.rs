@@ -1,15 +1,9 @@
-//! Placement helpers so sticky notes do not stack on top of each other.
+//! Desktop placement in physical screen coordinates; note sizes are logical pixels.
 
-/// Default size of a new sticky note, in logical pixels.
 pub const DEFAULT_WIDTH: f32 = 252.0;
 pub const DEFAULT_HEIGHT: f32 = 252.0;
 pub const MIN_SIZE: f32 = 160.0;
-
-/// Board padding and cascade step used when creating notes.
-pub const BOARD_PADDING: f32 = 24.0;
-pub const CASCADE_STEP: f32 = 28.0;
-
-/// Minimum overlap-free gap between note edges.
+pub const SCREEN_PADDING: f32 = 32.0;
 const EDGE_GAP: f32 = 8.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -27,65 +21,128 @@ impl Rect {
             && self.y < other.y + other.height + EDGE_GAP
             && self.y + self.height + EDGE_GAP > other.y
     }
+
+    fn contains(&self, x: f32, y: f32) -> bool {
+        x >= self.x && x < self.x + self.width && y >= self.y && y < self.y + self.height
+    }
 }
 
-/// Finds a free top-left position for a new note of the given size.
-///
-/// Fills each row before moving down. Coordinates are local to the workspace;
-/// the toolbar must not be counted a second time here.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Screen {
+    pub bounds: Rect,
+    pub scale: f32,
+}
+
+impl Default for Screen {
+    fn default() -> Self {
+        Self {
+            bounds: Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 1200.0,
+                height: 800.0,
+            },
+            scale: 1.0,
+        }
+    }
+}
+
+impl Screen {
+    pub fn valid(&self) -> bool {
+        [
+            self.bounds.x,
+            self.bounds.y,
+            self.bounds.width,
+            self.bounds.height,
+            self.scale,
+        ]
+        .iter()
+        .all(|v| v.is_finite())
+            && self.scale > 0.0
+            && self.bounds.width > 0.0
+            && self.bounds.height > 0.0
+    }
+}
+
+pub fn screen_at(screens: &[Screen], x: f32, y: f32) -> Screen {
+    screens
+        .iter()
+        .find(|s| s.bounds.contains(x, y))
+        .copied()
+        .or_else(|| screens.first().copied())
+        .unwrap_or_default()
+}
+
+/// A visible header means a user can still recover a partly off-screen window.
+pub fn header_visible(screens: &[Screen], x: f32, y: f32, logical_width: f32) -> bool {
+    screens.iter().any(|s| {
+        let b = s.bounds;
+        y >= b.y
+            && y + 28.0 * s.scale <= b.y + b.height
+            && x + logical_width * s.scale >= b.x + 48.0 * s.scale
+            && x <= b.x + b.width - 48.0 * s.scale
+    })
+}
+
+/// Keep restored windows usable after unplugging a monitor or reducing resolution.
+/// x/y are physical positions; width/height remain DPI-independent logical sizes.
+pub fn fit_geometry(x: f32, y: f32, width: f32, height: f32, screens: &[Screen]) -> Rect {
+    let screen = screen_at(screens, x, y);
+    let b = screen.bounds;
+    let margin = SCREEN_PADDING * screen.scale;
+    let width = width
+        .max(MIN_SIZE)
+        .min(((b.width - 2.0 * margin) / screen.scale).max(MIN_SIZE));
+    let height = height
+        .max(MIN_SIZE)
+        .min(((b.height - 2.0 * margin) / screen.scale).max(MIN_SIZE));
+    Rect {
+        x: x.clamp(b.x, (b.x + b.width - width * screen.scale).max(b.x)),
+        y: y.clamp(b.y, (b.y + b.height - height * screen.scale).max(b.y)),
+        width,
+        height,
+    }
+}
+
+/// Search the actual screens, not an unbounded board. On a full desktop, cascade
+/// within the screen so a new note's header is always reachable.
 pub fn find_free_position(
     existing: &[Rect],
     width: f32,
     height: f32,
-    board_width: f32,
+    screens: &[Screen],
 ) -> (f32, f32) {
-    let start_y = BOARD_PADDING;
-    let usable_width = board_width.max(width + BOARD_PADDING * 2.0);
-
-    let step_x = width + BOARD_PADDING;
-    let step_y = height + BOARD_PADDING;
-    let columns = ((usable_width - BOARD_PADDING) / step_x).floor().max(1.0) as i32;
-    for row in 0..64 {
-        for column in 0..columns {
-            let x = BOARD_PADDING + column as f32 * step_x;
-            let y = start_y + row as f32 * step_y;
-            let candidate = Rect {
-                x,
-                y,
-                width,
-                height,
-            };
-            if !overlaps_any(&candidate, existing) {
-                return (x, y);
+    for screen in screens {
+        let b = screen.bounds;
+        let gap = SCREEN_PADDING * screen.scale;
+        let w = width * screen.scale;
+        let h = height * screen.scale;
+        let columns = ((b.width - gap) / (w + gap)).floor().max(1.0) as usize;
+        let rows = ((b.height - gap) / (h + gap)).floor().max(1.0) as usize;
+        for row in 0..rows {
+            for col in 0..columns {
+                let candidate = Rect {
+                    x: b.x + gap + col as f32 * (w + gap),
+                    y: b.y + gap + row as f32 * (h + gap),
+                    width: w,
+                    height: h,
+                };
+                if !existing.iter().any(|r| candidate.overlaps(r)) {
+                    return (candidate.x, candidate.y);
+                }
             }
         }
     }
-
-    // The workspace scrolls, so prefer another row to an obscured note.
-    let bottom = existing
-        .iter()
-        .map(|rect| rect.y + rect.height)
-        .fold(start_y, f32::max);
-    (BOARD_PADDING, bottom + BOARD_PADDING)
-}
-
-/// Nudges notes that overlap so a corrupted or migrated save file still opens
-/// with a readable layout. Order is preserved; earlier notes keep their place.
-pub fn resolve_overlaps(rects: &mut [Rect]) {
-    for index in 0..rects.len() {
-        for earlier in 0..index {
-            let mut guard = 0;
-            while rects[index].overlaps(&rects[earlier]) && guard < 64 {
-                rects[index].x += CASCADE_STEP;
-                rects[index].y += CASCADE_STEP;
-                guard += 1;
-            }
-        }
-    }
-}
-
-fn overlaps_any(candidate: &Rect, existing: &[Rect]) -> bool {
-    existing.iter().any(|rect| candidate.overlaps(rect))
+    let screen = screens.first().copied().unwrap_or_default();
+    let offset = SCREEN_PADDING + (existing.len() % 6) as f32 * 28.0;
+    let fitted = fit_geometry(
+        screen.bounds.x + offset * screen.scale,
+        screen.bounds.y + offset * screen.scale,
+        width,
+        height,
+        &[screen],
+    );
+    (fitted.x, fitted.y)
 }
 
 #[cfg(test)]
@@ -93,74 +150,62 @@ mod tests {
     use super::*;
 
     #[test]
-    fn first_note_uses_workspace_coordinates() {
-        let (x, y) = find_free_position(&[], DEFAULT_WIDTH, DEFAULT_HEIGHT, 1200.0);
-        assert_eq!(x, BOARD_PADDING);
-        assert_eq!(y, BOARD_PADDING);
+    fn free_space_is_used_before_stacking() {
+        let screens = [Screen::default()];
+        let mut existing = Vec::new();
+        for _ in 0..8 {
+            let (x, y) = find_free_position(&existing, DEFAULT_WIDTH, DEFAULT_HEIGHT, &screens);
+            let rect = Rect {
+                x,
+                y,
+                width: DEFAULT_WIDTH,
+                height: DEFAULT_HEIGHT,
+            };
+            assert!(header_visible(&screens, x, y, DEFAULT_WIDTH));
+            assert!(!existing.iter().any(|r| rect.overlaps(r)));
+            existing.push(rect);
+        }
     }
 
     #[test]
-    fn second_note_fills_the_first_row() {
-        let first = Rect {
-            x: BOARD_PADDING,
-            y: BOARD_PADDING,
-            width: DEFAULT_WIDTH,
-            height: DEFAULT_HEIGHT,
-        };
-        let (x, y) = find_free_position(&[first], DEFAULT_WIDTH, DEFAULT_HEIGHT, 1200.0);
-        assert!(x > first.x);
-        assert_eq!(y, first.y);
-        let second = Rect {
-            x,
-            y,
-            width: DEFAULT_WIDTH,
-            height: DEFAULT_HEIGHT,
-        };
-        assert!(!first.overlaps(&second));
+    fn full_desktop_never_creates_unreachable_notes() {
+        let screen = Screen::default();
+        let existing = [screen.bounds];
+        let (x, y) = find_free_position(&existing, DEFAULT_WIDTH, DEFAULT_HEIGHT, &[screen]);
+        assert!(header_visible(&[screen], x, y, DEFAULT_WIDTH));
     }
 
     #[test]
-    fn crowded_workspace_places_notes_below_existing_content() {
-        let huge = Rect {
-            x: 0.0,
-            y: 0.0,
-            width: 1200.0,
-            height: 30_000.0,
+    fn negative_monitor_coordinates_and_dpi_are_supported() {
+        let screen = Screen {
+            bounds: Rect {
+                x: -2560.0,
+                y: -200.0,
+                width: 2560.0,
+                height: 1440.0,
+            },
+            scale: 2.0,
         };
-        let (x, y) = find_free_position(&[huge], DEFAULT_WIDTH, DEFAULT_HEIGHT, 1200.0);
-        assert!(!huge.overlaps(&Rect {
-            x,
-            y,
-            width: DEFAULT_WIDTH,
-            height: DEFAULT_HEIGHT
-        }));
+        let rect = fit_geometry(-2200.0, -100.0, 300.0, 400.0, &[screen]);
+        assert_eq!(
+            rect,
+            Rect {
+                x: -2200.0,
+                y: -100.0,
+                width: 300.0,
+                height: 400.0
+            }
+        );
+        assert!(header_visible(&[screen], rect.x, rect.y, rect.width));
+        assert!(!header_visible(&[screen], 3000.0, 2000.0, rect.width));
     }
 
     #[test]
-    fn resolve_overlaps_separates_stacked_notes() {
-        let mut rects = vec![
-            Rect {
-                x: 40.0,
-                y: 80.0,
-                width: DEFAULT_WIDTH,
-                height: DEFAULT_HEIGHT,
-            },
-            Rect {
-                x: 40.0,
-                y: 80.0,
-                width: DEFAULT_WIDTH,
-                height: DEFAULT_HEIGHT,
-            },
-            Rect {
-                x: 40.0,
-                y: 80.0,
-                width: DEFAULT_WIDTH,
-                height: DEFAULT_HEIGHT,
-            },
-        ];
-        resolve_overlaps(&mut rects);
-        assert!(!rects[0].overlaps(&rects[1]));
-        assert!(!rects[0].overlaps(&rects[2]));
-        assert!(!rects[1].overlaps(&rects[2]));
+    fn oversized_notes_fit_after_screen_changes() {
+        let screen = Screen::default();
+        let rect = fit_geometry(4000.0, 2000.0, 3000.0, 2000.0, &[screen]);
+        assert!(rect.x + rect.width <= screen.bounds.width);
+        assert!(rect.y + rect.height <= screen.bounds.height);
+        assert!(rect.width >= MIN_SIZE && rect.height >= MIN_SIZE);
     }
 }

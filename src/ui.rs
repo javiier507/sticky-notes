@@ -1,286 +1,512 @@
-//! Slint window: mirrors application state and wires callbacks.
+//! One native window per note; the controller itself has no visible window.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
-use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
+use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
+use slint::{ComponentHandle, Timer, TimerMode};
 
-use crate::app::{Application, ViewNote};
-use crate::layout::BOARD_PADDING;
+use crate::app::Application;
+use crate::layout::Rect;
+use crate::{logging, native};
 
 slint::include_modules!();
 
 pub type SharedApp = Rc<RefCell<Application>>;
-type SharedNotes = Rc<VecModel<NoteData>>;
-
 const SAVE_DEBOUNCE: Duration = Duration::from_millis(350);
 
-fn note_data(note: &ViewNote) -> NoteData {
-    NoteData {
-        id: note.id.as_str().into(),
-        text: note.text.as_str().into(),
-        color_index: note.color,
-        x: note.x,
-        y: note.y,
-        width: note.width,
-        height: note.height,
-        z: note.z,
+pub struct Desktop {
+    app: SharedApp,
+    windows: RefCell<HashMap<String, NoteWindow>>,
+    save_timer: Timer,
+    position_supported: bool,
+}
+
+impl Desktop {
+    pub fn new(app: SharedApp, position_supported: bool) -> Rc<Self> {
+        Rc::new(Self {
+            app,
+            windows: RefCell::new(HashMap::new()),
+            save_timer: Timer::default(),
+            position_supported,
+        })
     }
-}
 
-fn find_row(model: &VecModel<NoteData>, id: &str) -> Option<usize> {
-    (0..model.row_count()).find(|&index| {
-        model
-            .row_data(index)
-            .is_some_and(|row| row.id.as_str() == id)
-    })
-}
-
-fn sync_row(model: &VecModel<NoteData>, app: &Application, id: &str) {
-    if let Some(note) = app.notes().iter().find(|note| note.id == id)
-        && let Some(index) = find_row(model, id)
-    {
-        model.set_row_data(index, note_data(note));
+    pub fn window(&self, id: &str) -> Option<NoteWindow> {
+        self.windows
+            .borrow()
+            .get(id)
+            .map(ComponentHandle::clone_strong)
     }
-}
 
-fn update_workspace(window: &AppWindow, app: &Application) {
-    window.set_content_width(
-        app.notes()
-            .iter()
-            .map(|n| n.x + n.width + BOARD_PADDING)
-            .fold(0.0, f32::max),
-    );
-    window.set_content_height(
-        app.notes()
-            .iter()
-            .map(|n| n.y + n.height + BOARD_PADDING)
-            .fold(0.0, f32::max),
-    );
-    window.set_can_undo_delete(app.can_undo_delete());
-}
-
-fn reveal_note(window: &AppWindow, app: &Application, id: &str) {
-    update_workspace(window, app);
-    window.set_active_id(id.into());
-    if let Some(note) = app.notes().iter().find(|note| note.id == id) {
-        window.invoke_reveal_note(note.x, note.y, note.width, note.height);
+    pub fn window_count(&self) -> usize {
+        self.windows.borrow().len()
     }
-}
 
-fn schedule_save(app: &SharedApp, timer: &Timer, window: &slint::Weak<AppWindow>) {
-    if let Some(window) = window.upgrade() {
-        update_workspace(&window, &app.borrow());
-        window.set_status_text("Saving…".into());
-    }
-    let app = app.clone();
-    let window = window.clone();
-    timer.start(TimerMode::SingleShot, SAVE_DEBOUNCE, move || {
-        let saved = app.borrow_mut().persist_if_dirty();
-        if let Some(window) = window.upgrade() {
-            window.set_save_error(!saved);
-            window.set_status_text(if saved {
-                "Saved on this computer".into()
-            } else {
-                "Could not save · check disk access".into()
-            });
+    pub fn start(self: &Rc<Self>) -> Result<(), slint::PlatformError> {
+        if self.app.borrow().notes().is_empty() {
+            self.create_note()?;
+        } else {
+            self.show_all()?;
         }
-    });
-}
+        Ok(())
+    }
 
-pub fn bind(
-    window: &AppWindow,
-    app: &SharedApp,
-    notes_model: &SharedNotes,
-    save_timer: &Rc<Timer>,
-) {
-    window.set_notes(ModelRc::from(notes_model.clone()));
-    notes_model.set_vec(
-        app.borrow()
+    pub fn create_note(self: &Rc<Self>) -> Result<String, slint::PlatformError> {
+        self.capture_all_geometry();
+        let id = self.app.borrow_mut().create_note().id.clone();
+        self.show_note(&id)?;
+        // The first native window discovers the real monitor scale/layout.
+        // Place new paper using that information, not the bootstrap fallback.
+        self.app.borrow_mut().place_new_note(&id);
+        self.apply_note_geometry(&id);
+        self.schedule_save();
+        Ok(id)
+    }
+
+    fn show_note(self: &Rc<Self>, id: &str) -> Result<(), slint::PlatformError> {
+        if let Some(window) = self.window(id) {
+            native::focus(window.window());
+            return Ok(());
+        }
+        let Some(note) = self
+            .app
+            .borrow()
             .notes()
             .iter()
-            .map(note_data)
-            .collect::<Vec<_>>(),
-    );
-    update_workspace(window, &app.borrow());
+            .find(|n| n.id == id)
+            .cloned()
+        else {
+            return Ok(());
+        };
+        let window = NoteWindow::new()?;
+        window.set_text(note.text.as_str().into());
+        window.set_color_index(note.color);
+        window.set_pinned(note.pinned);
+        window.set_pin_supported(self.position_supported);
+        window.set_can_undo_delete(self.app.borrow().can_undo_delete());
+        native::apply_geometry(
+            window.window(),
+            Rect {
+                x: note.x,
+                y: note.y,
+                width: note.width,
+                height: note.height,
+            },
+            self.position_supported,
+        );
+        self.bind(&window, id);
+        self.windows
+            .borrow_mut()
+            .insert(id.to_owned(), window.clone_strong());
+        if let Err(error) = window.show() {
+            self.windows.borrow_mut().remove(id);
+            return Err(error);
+        }
+        // Native handles/monitors exist here when called from the event loop.
+        // A missing monitor list in headless tests keeps the safe default screen.
+        self.app
+            .borrow_mut()
+            .set_screens(native::screens(window.window()));
+        self.app.borrow_mut().fit_note_to_desktop(id);
+        self.apply_note_geometry(id);
+        window.invoke_focus_editor();
+        Ok(())
+    }
 
-    {
-        let app = app.clone();
-        let notes_model = notes_model.clone();
-        let save_timer = save_timer.clone();
-        let weak = window.as_weak();
+    fn apply_note_geometry(&self, id: &str) {
+        // Drop the state borrow before invoking native setters, which can
+        // synchronously deliver window events on some platforms.
+        let note = self
+            .app
+            .borrow()
+            .notes()
+            .iter()
+            .find(|n| n.id == id)
+            .cloned();
+        if let Some(note) = note
+            && let Some(window) = self.window(id)
+        {
+            native::apply_geometry(
+                window.window(),
+                Rect {
+                    x: note.x,
+                    y: note.y,
+                    width: note.width,
+                    height: note.height,
+                },
+                self.position_supported,
+            );
+        }
+    }
+
+    fn bind(self: &Rc<Self>, window: &NoteWindow, id: &str) {
+        let weak = Rc::downgrade(self);
         window.on_create_requested(move || {
-            let created = app.borrow_mut().create_note().clone();
-            // Insert/remove rows rather than resetting the model: other editors
-            // retain their caret, selection and native undo history.
-            notes_model.push(note_data(&created));
-            if let Some(window) = weak.upgrade() {
-                reveal_note(&window, &app.borrow(), &created.id);
+            if let Some(desktop) = weak.upgrade() {
+                desktop.report(desktop.create_note().map(|_| ()));
             }
-            schedule_save(&app, &save_timer, &weak);
+        });
+        let weak = Rc::downgrade(self);
+        let note_id = id.to_owned();
+        window.on_close_requested(move || {
+            if let Some(desktop) = weak.upgrade() {
+                desktop.close_note(&note_id);
+            }
+        });
+        let weak = Rc::downgrade(self);
+        let note_id = id.to_owned();
+        window.window().on_close_requested(move || {
+            if let Some(desktop) = weak.upgrade() {
+                desktop.close_note(&note_id);
+            }
+            // The controller performs a save, then hides only this window on
+            // the next turn. Alt+F4 never silently deletes the note's content.
+            slint::CloseRequestResponse::KeepWindowShown
+        });
+        let weak = Rc::downgrade(self);
+        let note_id = id.to_owned();
+        window.on_delete_requested(move || {
+            if let Some(desktop) = weak.upgrade() {
+                desktop.delete_note(&note_id);
+            }
+        });
+        let weak = Rc::downgrade(self);
+        window.on_undo_delete_requested(move || {
+            if let Some(desktop) = weak.upgrade() {
+                desktop.report(desktop.undo_delete());
+            }
+        });
+        let weak = Rc::downgrade(self);
+        window.on_show_all_requested(move || {
+            if let Some(desktop) = weak.upgrade() {
+                desktop.report(desktop.show_all());
+            }
+        });
+        let weak = Rc::downgrade(self);
+        window.on_quit_requested(move || {
+            if let Some(desktop) = weak.upgrade() {
+                desktop.quit();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        let note_id = id.to_owned();
+        window.on_text_changed(move |text| {
+            if let Some(desktop) = weak.upgrade() {
+                desktop
+                    .app
+                    .borrow_mut()
+                    .set_text(&note_id, text.to_string());
+                desktop.schedule_save();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        let note_id = id.to_owned();
+        window.on_color_changed(move |color| {
+            if let Some(desktop) = weak.upgrade() {
+                desktop.app.borrow_mut().set_color(&note_id, color);
+                if let Some(window) = desktop.window(&note_id) {
+                    window.set_color_index(color);
+                }
+                desktop.schedule_save();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        let note_id = id.to_owned();
+        window.on_pin_changed(move |pinned| {
+            if let Some(desktop) = weak.upgrade() {
+                desktop.app.borrow_mut().set_pinned(&note_id, pinned);
+                if let Some(window) = desktop.window(&note_id) {
+                    window.set_pinned(pinned);
+                    native::set_pinned(window.window(), pinned && desktop.position_supported);
+                }
+                desktop.schedule_save();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        let note_id = id.to_owned();
+        window.on_activated(move || {
+            if let Some(desktop) = weak.upgrade() {
+                desktop.app.borrow_mut().bring_to_front(&note_id);
+                desktop.schedule_save();
+            }
+        });
+        let weak_window = window.as_weak();
+        window.on_resize_started(move || {
+            weak_window
+                .upgrade()
+                .is_some_and(|w| native::start_resize(w.window()))
+        });
+        let weak = Rc::downgrade(self);
+        let note_id = id.to_owned();
+        window.on_resized(move |width, height| {
+            if let Some(desktop) = weak.upgrade() {
+                let note = desktop
+                    .app
+                    .borrow()
+                    .notes()
+                    .iter()
+                    .find(|n| n.id == note_id)
+                    .cloned();
+                if let Some(note) = note {
+                    desktop
+                        .app
+                        .borrow_mut()
+                        .set_geometry(&note_id, note.x, note.y, width, height);
+                    if let Some(window) = desktop.window(&note_id) {
+                        window.window().set_size(slint::LogicalSize::new(
+                            width.max(crate::layout::MIN_SIZE),
+                            height.max(crate::layout::MIN_SIZE),
+                        ));
+                    }
+                    desktop.schedule_save();
+                }
+            }
+        });
+        let weak = Rc::downgrade(self);
+        let note_id = id.to_owned();
+        let pin_applied_after_map = Cell::new(false);
+        window
+            .window()
+            .on_winit_window_event(move |native_window, event| {
+                if let Some(desktop) = weak.upgrade() {
+                    match event {
+                        winit::event::WindowEvent::Moved(_)
+                        | winit::event::WindowEvent::Resized(_)
+                        | winit::event::WindowEvent::ScaleFactorChanged { .. } => {
+                            desktop
+                                .app
+                                .borrow_mut()
+                                .set_screens(native::screens(native_window));
+                            desktop.capture_geometry(&note_id);
+                            desktop.schedule_save();
+                        }
+                        winit::event::WindowEvent::Focused(active) => {
+                            if let Some(window) = desktop.window(&note_id) {
+                                window.set_controls_active(*active);
+                                // X11 emits an initial Focused event on MapNotify.
+                                // A pre-map topmost request can be lost by the WM.
+                                if !pin_applied_after_map.replace(true) {
+                                    native::set_pinned(
+                                        native_window,
+                                        window.get_pinned() && desktop.position_supported,
+                                    );
+                                }
+                            }
+                            if *active {
+                                desktop.app.borrow_mut().bring_to_front(&note_id);
+                                desktop.schedule_save();
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                EventResult::Propagate
+            });
+    }
+
+    /// Capture real desktop positions, including WM/keyboard moves and native
+    /// resize operations, not just gestures initiated by our own controls.
+    pub fn capture_geometry(&self, id: &str) {
+        let Some(window) = self.window(id) else {
+            return;
+        };
+        let Some(geometry) = native::geometry(window.window()) else {
+            return;
+        };
+        let (width, height) = (geometry.width, geometry.height);
+        if width <= 0.0 || height <= 0.0 {
+            return;
+        } // Ignore minimized/transient zero sizes.
+        let note = self
+            .app
+            .borrow()
+            .notes()
+            .iter()
+            .find(|n| n.id == id)
+            .cloned();
+        if let Some(note) = note {
+            let (x, y) = geometry.position.unwrap_or((note.x, note.y));
+            self.app.borrow_mut().set_geometry(id, x, y, width, height);
+        }
+    }
+
+    fn capture_all_geometry(&self) {
+        let ids: Vec<_> = self.windows.borrow().keys().cloned().collect();
+        for id in ids {
+            self.capture_geometry(&id);
+        }
+    }
+
+    fn update_delete_action(&self) {
+        let can_undo = self.app.borrow().can_undo_delete();
+        for window in self.windows.borrow().values() {
+            window.set_can_undo_delete(can_undo);
+        }
+    }
+
+    fn show_save_result(&self, saved: bool) {
+        for window in self.windows.borrow().values() {
+            window.set_save_error(
+                if saved {
+                    ""
+                } else {
+                    "Could not save. Check disk access; your notes are still open."
+                }
+                .into(),
+            );
+        }
+    }
+
+    fn schedule_save(self: &Rc<Self>) {
+        self.update_delete_action();
+        let weak = Rc::downgrade(self);
+        self.save_timer
+            .start(TimerMode::SingleShot, SAVE_DEBOUNCE, move || {
+                if let Some(desktop) = weak.upgrade() {
+                    let saved = desktop.app.borrow_mut().persist_if_dirty();
+                    desktop.show_save_result(saved);
+                }
+            });
+    }
+
+    pub fn save(&self) -> bool {
+        self.save_timer.stop();
+        self.capture_all_geometry();
+        let saved = self.app.borrow_mut().persist();
+        self.show_save_result(saved);
+        saved
+    }
+
+    pub fn close_note(self: &Rc<Self>, id: &str) {
+        if !self.save() {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        let id = id.to_owned();
+        Timer::single_shot(Duration::ZERO, move || {
+            if let Some(desktop) = weak.upgrade() {
+                desktop.hide_note(&id);
+                if desktop.window_count() == 0 {
+                    let _ = slint::quit_event_loop();
+                }
+            }
         });
     }
 
-    {
-        let app = app.clone();
-        let notes_model = notes_model.clone();
-        let save_timer = save_timer.clone();
-        let weak = window.as_weak();
-        window.on_delete_requested(move |id| {
-            if app.borrow_mut().delete_note(&id) {
-                if let Some(index) = find_row(&notes_model, &id) {
-                    notes_model.remove(index);
-                }
-                if let Some(window) = weak.upgrade()
-                    && window.get_active_id() == id
-                {
-                    let next = app
+    fn hide_note(&self, id: &str) {
+        let window = self.windows.borrow_mut().remove(id);
+        if let Some(window) = window {
+            let _ = window.hide();
+        }
+    }
+
+    pub fn delete_note(self: &Rc<Self>, id: &str) {
+        self.capture_geometry(id);
+        if !self.app.borrow_mut().delete_note(id) {
+            return;
+        }
+        let saved = self.app.borrow_mut().persist_if_dirty();
+        if !saved {
+            // Do not remove the only visible copy when the deletion cannot be saved.
+            self.app.borrow_mut().undo_delete();
+            self.show_save_result(false);
+            self.update_delete_action();
+            return;
+        }
+        self.update_delete_action();
+        let weak = Rc::downgrade(self);
+        let id = id.to_owned();
+        Timer::single_shot(Duration::ZERO, move || {
+            if let Some(desktop) = weak.upgrade() {
+                desktop.hide_note(&id);
+                if desktop.window_count() == 0 {
+                    // Keep Undo delete accessible even when deleting the last note.
+                    let last = desktop
+                        .app
                         .borrow()
                         .notes()
                         .iter()
                         .max_by_key(|n| n.z)
                         .map(|n| n.id.clone());
-                    window.set_active_id(next.unwrap_or_default().into());
-                }
-                schedule_save(&app, &save_timer, &weak);
-            }
-        });
-    }
-
-    {
-        let app = app.clone();
-        let notes_model = notes_model.clone();
-        let save_timer = save_timer.clone();
-        let weak = window.as_weak();
-        window.on_undo_delete_requested(move || {
-            let restored = app.borrow_mut().undo_delete();
-            if let Some(id) = restored {
-                let note = app
-                    .borrow()
-                    .notes()
-                    .iter()
-                    .find(|n| n.id == id)
-                    .cloned()
-                    .unwrap();
-                notes_model.push(note_data(&note));
-                if let Some(window) = weak.upgrade() {
-                    reveal_note(&window, &app.borrow(), &id);
-                }
-                schedule_save(&app, &save_timer, &weak);
-            }
-        });
-    }
-
-    {
-        let app = app.clone();
-        let notes_model = notes_model.clone();
-        let save_timer = save_timer.clone();
-        let weak = window.as_weak();
-        window.on_text_changed(move |id, text| {
-            app.borrow_mut().set_text(&id, text.to_string());
-            sync_row(&notes_model, &app.borrow(), &id);
-            schedule_save(&app, &save_timer, &weak);
-        });
-    }
-
-    {
-        let app = app.clone();
-        let notes_model = notes_model.clone();
-        let save_timer = save_timer.clone();
-        let weak = window.as_weak();
-        window.on_color_changed(move |id, color| {
-            app.borrow_mut().set_color(&id, color);
-            sync_row(&notes_model, &app.borrow(), &id);
-            schedule_save(&app, &save_timer, &weak);
-        });
-    }
-
-    {
-        let app = app.clone();
-        let notes_model = notes_model.clone();
-        let save_timer = save_timer.clone();
-        let weak = window.as_weak();
-        window.on_geometry_changed(move |id, x, y, width, height| {
-            app.borrow_mut().set_geometry(&id, x, y, width, height);
-            // Echo the validated geometry, never the raw pointer coordinates.
-            sync_row(&notes_model, &app.borrow(), &id);
-            schedule_save(&app, &save_timer, &weak);
-        });
-    }
-
-    {
-        let app = app.clone();
-        let notes_model = notes_model.clone();
-        let save_timer = save_timer.clone();
-        let weak = window.as_weak();
-        window.on_activated(move |id| {
-            app.borrow_mut().bring_to_front(&id);
-            sync_row(&notes_model, &app.borrow(), &id);
-            if let Some(window) = weak.upgrade() {
-                window.set_active_id(id);
-            }
-            schedule_save(&app, &save_timer, &weak);
-        });
-    }
-
-    {
-        let app = app.clone();
-        let weak = window.as_weak();
-        window.on_board_resized(move |width| {
-            app.borrow_mut().set_board_width(width);
-            if let Some(window) = weak.upgrade() {
-                let id = window.get_active_id();
-                if let Some(note) = app.borrow().notes().iter().find(|n| n.id == id.as_str()) {
-                    window.invoke_reveal_note(note.x, note.y, note.width, note.height);
+                    let result = if let Some(id) = last {
+                        desktop.show_note(&id)
+                    } else {
+                        desktop.create_note().map(|_| ())
+                    };
+                    desktop.report(result);
                 }
             }
         });
     }
 
-    let size = window.window().size();
-    let width = if size.width > 0 {
-        size.width as f32 / window.window().scale_factor()
-    } else {
-        1100.0
-    };
-    app.borrow_mut().set_board_width(width);
+    pub fn undo_delete(self: &Rc<Self>) -> Result<(), slint::PlatformError> {
+        let restored = self.app.borrow_mut().undo_delete();
+        if let Some(id) = restored {
+            self.show_note(&id)?;
+            self.schedule_save();
+        }
+        Ok(())
+    }
+
+    pub fn show_all(self: &Rc<Self>) -> Result<(), slint::PlatformError> {
+        let mut notes = self.app.borrow().notes().to_vec();
+        notes.sort_by_key(|n| n.z);
+        for note in notes {
+            self.show_note(&note.id)?;
+        }
+        self.schedule_save();
+        Ok(())
+    }
+
+    pub fn quit(&self) {
+        if !self.save() {
+            return;
+        }
+        let ids: Vec<_> = self.windows.borrow().keys().cloned().collect();
+        for id in ids {
+            self.hide_note(&id);
+        }
+        let _ = slint::quit_event_loop();
+    }
+
+    fn report(&self, result: Result<(), slint::PlatformError>) {
+        if let Err(error) = result {
+            logging::error(&format!("Could not open a note window: {error}"));
+            for window in self.windows.borrow().values() {
+                window.set_save_error(format!("Could not open a note: {error}").into());
+            }
+        }
+    }
 }
 
 pub fn run() -> Result<(), slint::PlatformError> {
-    let window = AppWindow::new()?;
+    let position_supported = native::initialize()?;
     slint::set_xdg_app_id("sticky-notes")?;
-    window
-        .window()
-        .set_size(slint::LogicalSize::new(1100.0, 720.0));
-
-    let app: SharedApp = Rc::new(RefCell::new(Application::system()));
-    let notes_model: SharedNotes = Rc::new(VecModel::from(Vec::<NoteData>::new()));
-    let save_timer = Rc::new(Timer::default());
-    bind(&window, &app, &notes_model, &save_timer);
-
-    window.window().on_close_requested({
-        let app = app.clone();
-        let save_timer = save_timer.clone();
-        let weak = window.as_weak();
+    let desktop = Desktop::new(
+        Rc::new(RefCell::new(Application::system())),
+        position_supported,
+    );
+    let startup_error = Rc::new(RefCell::new(None));
+    Timer::single_shot(Duration::ZERO, {
+        let desktop = desktop.clone();
+        let startup_error = startup_error.clone();
         move || {
-            save_timer.stop();
-            if app.borrow_mut().persist() {
-                slint::CloseRequestResponse::HideWindow
-            } else {
-                if let Some(window) = weak.upgrade() {
-                    window.set_save_error(true);
-                    window.set_status_text(
-                        "Could not save · window kept open to protect your notes".into(),
-                    );
-                }
-                slint::CloseRequestResponse::KeepWindowShown
+            if let Err(error) = desktop.start() {
+                *startup_error.borrow_mut() = Some(error);
+                let _ = slint::quit_event_loop();
             }
         }
     });
-
-    let result = window.run();
-    save_timer.stop();
-    app.borrow_mut().persist();
-    result
+    let result = slint::run_event_loop_until_quit();
+    desktop.save_timer.stop();
+    desktop.capture_all_geometry();
+    desktop.app.borrow_mut().persist_if_dirty();
+    result?;
+    if let Some(error) = startup_error.borrow_mut().take() {
+        return Err(error);
+    }
+    Ok(())
 }

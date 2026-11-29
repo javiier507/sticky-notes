@@ -18,6 +18,9 @@ pub struct NoteRecord {
     pub id: String,
     pub text: String,
     pub color: i32,
+    #[serde(default = "default_pinned")]
+    pub pinned: bool,
+    /// Physical desktop coordinates (may be negative on secondary monitors).
     pub x: f32,
     pub y: f32,
     pub width: f32,
@@ -66,6 +69,10 @@ pub fn config_path() -> PathBuf {
     base.join("sticky-notes").join("notes.json")
 }
 
+fn default_pinned() -> bool {
+    true
+}
+
 fn clamp_color(color: i32) -> i32 {
     color.clamp(0, COLOR_COUNT - 1)
 }
@@ -82,17 +89,15 @@ fn sanitize_note(mut note: NoteRecord) -> Option<NoteRecord> {
         note.height = layout::DEFAULT_HEIGHT;
     }
     if !note.x.is_finite() {
-        note.x = layout::BOARD_PADDING;
+        note.x = layout::SCREEN_PADDING;
     }
     if !note.y.is_finite() {
-        note.y = layout::BOARD_PADDING;
+        note.y = layout::SCREEN_PADDING;
     }
-    note.x = note.x.max(0.0);
-    note.y = note.y.max(0.0);
     Some(note)
 }
 
-/// Loads notes from disk. Missing or invalid files yield an empty board.
+/// Loads notes from disk, including legacy board files without pin settings.
 /// Preserve intentional overlaps and stacking order exactly as saved.
 pub fn load_notes(path: &Path) -> (Vec<NoteRecord>, u64) {
     let Ok(text) = fs::read_to_string(path) else {
@@ -190,7 +195,7 @@ mod tests {
     }
 
     #[test]
-    fn missing_file_returns_empty_board() {
+    fn missing_file_returns_no_notes() {
         let dir = TempDir::new("missing");
         let (notes, next_id) = load_notes(&dir.notes_path());
         assert!(notes.is_empty());
@@ -206,6 +211,7 @@ mod tests {
                 id: "note-1".into(),
                 text: "Buy milk".into(),
                 color: 2,
+                pinned: true,
                 x: 40.0,
                 y: 100.0,
                 width: 240.0,
@@ -216,6 +222,7 @@ mod tests {
                 id: "note-2".into(),
                 text: "Call Ana".into(),
                 color: 4,
+                pinned: false,
                 x: 320.0,
                 y: 140.0,
                 width: 240.0,
@@ -237,6 +244,7 @@ mod tests {
             id: "note-42".into(),
             text: "Keep me".into(),
             color: 0,
+            pinned: true,
             x: 0.0,
             y: 0.0,
             width: 240.0,
@@ -256,6 +264,7 @@ mod tests {
                 id: "note-1".into(),
                 text: "A".into(),
                 color: 0,
+                pinned: true,
                 x: 40.0,
                 y: 90.0,
                 width: 240.0,
@@ -266,6 +275,7 @@ mod tests {
                 id: "note-2".into(),
                 text: "B".into(),
                 color: 1,
+                pinned: true,
                 x: 40.0,
                 y: 90.0,
                 width: 240.0,

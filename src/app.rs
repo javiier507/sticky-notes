@@ -1,7 +1,7 @@
-//! Application state for the sticky-notes board. Independent of Slint so it
+//! Application state for independent desktop notes. Independent of Slint so it
 //! can be unit-tested without a window.
 
-use crate::layout::{self, Rect};
+use crate::layout::{self, Rect, Screen};
 use crate::store::{self, NoteRecord};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -9,6 +9,7 @@ pub struct ViewNote {
     pub id: String,
     pub text: String,
     pub color: i32,
+    pub pinned: bool,
     pub x: f32,
     pub y: f32,
     pub width: f32,
@@ -22,6 +23,7 @@ impl From<&NoteRecord> for ViewNote {
             id: note.id.clone(),
             text: note.text.clone(),
             color: note.color,
+            pinned: note.pinned,
             x: note.x,
             y: note.y,
             width: note.width,
@@ -37,6 +39,7 @@ impl From<&ViewNote> for NoteRecord {
             id: note.id.clone(),
             text: note.text.clone(),
             color: note.color,
+            pinned: note.pinned,
             x: note.x,
             y: note.y,
             width: note.width,
@@ -52,7 +55,7 @@ pub struct Application {
     notes: Vec<ViewNote>,
     next_id: u64,
     next_z: i32,
-    board_width: f32,
+    screens: Vec<Screen>,
     dirty: bool,
     deleted_note: Option<(usize, ViewNote)>,
     save: SaveCallback,
@@ -65,7 +68,7 @@ impl Application {
             notes: notes.iter().map(ViewNote::from).collect(),
             next_id: next_id.max(1),
             next_z: next_z.max(1),
-            board_width: 1200.0,
+            screens: vec![Screen::default()],
             dirty: false,
             deleted_note: None,
             save,
@@ -86,19 +89,73 @@ impl Application {
         &self.notes
     }
 
-    pub fn set_board_width(&mut self, width: f32) {
-        if width.is_finite() && width > 0.0 {
-            self.board_width = width;
+    pub fn set_screens(&mut self, screens: Vec<Screen>) {
+        let screens: Vec<_> = screens.into_iter().filter(Screen::valid).collect();
+        if !screens.is_empty() {
+            self.screens = screens;
         }
     }
 
+    pub fn fit_note_to_desktop(&mut self, id: &str) {
+        let Some(note) = self.notes.iter().find(|n| n.id == id) else {
+            return;
+        };
+        let mut geometry =
+            layout::fit_geometry(note.x, note.y, note.width, note.height, &self.screens);
+        if !layout::header_visible(&self.screens, note.x, note.y, note.width) {
+            let existing = self.desktop_rects();
+            (geometry.x, geometry.y) = layout::find_free_position(
+                &existing,
+                geometry.width,
+                geometry.height,
+                &self.screens,
+            );
+        }
+        self.set_geometry(id, geometry.x, geometry.y, geometry.width, geometry.height);
+    }
+
+    pub fn place_new_note(&mut self, id: &str) {
+        let Some(note) = self.notes.iter().find(|n| n.id == id).cloned() else {
+            return;
+        };
+        let existing: Vec<_> = self
+            .notes
+            .iter()
+            .filter(|n| n.id != id)
+            .map(|n| {
+                let scale = layout::screen_at(&self.screens, n.x, n.y).scale;
+                Rect {
+                    width: n.width * scale,
+                    height: n.height * scale,
+                    ..n.rect()
+                }
+            })
+            .collect();
+        let (x, y) = layout::find_free_position(&existing, note.width, note.height, &self.screens);
+        self.set_geometry(id, x, y, note.width, note.height);
+    }
+
+    fn desktop_rects(&self) -> Vec<Rect> {
+        self.notes
+            .iter()
+            .map(|n| {
+                let scale = layout::screen_at(&self.screens, n.x, n.y).scale;
+                Rect {
+                    width: n.width * scale,
+                    height: n.height * scale,
+                    ..n.rect()
+                }
+            })
+            .collect()
+    }
+
     pub fn create_note(&mut self) -> &ViewNote {
-        let existing: Vec<Rect> = self.notes.iter().map(|note| note.rect()).collect();
+        let existing = self.desktop_rects();
         let (x, y) = layout::find_free_position(
             &existing,
             layout::DEFAULT_WIDTH,
             layout::DEFAULT_HEIGHT,
-            self.board_width,
+            &self.screens,
         );
         let id = format!("note-{}", self.next_id);
         self.next_id += 1;
@@ -109,6 +166,7 @@ impl Application {
             id,
             text: String::new(),
             color,
+            pinned: true,
             x,
             y,
             width: layout::DEFAULT_WIDTH,
@@ -169,6 +227,18 @@ impl Application {
         }
     }
 
+    pub fn set_pinned(&mut self, id: &str, pinned: bool) -> bool {
+        if let Some(note) = self.notes.iter_mut().find(|n| n.id == id) {
+            if note.pinned != pinned {
+                note.pinned = pinned;
+                self.dirty = true;
+            }
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn set_geometry(&mut self, id: &str, x: f32, y: f32, width: f32, height: f32) -> bool {
         if ![x, y, width, height].iter().all(|value| value.is_finite()) {
             return false;
@@ -176,8 +246,6 @@ impl Application {
         if let Some(note) = self.notes.iter_mut().find(|note| note.id == id) {
             let width = width.max(layout::MIN_SIZE);
             let height = height.max(layout::MIN_SIZE);
-            let x = x.max(0.0);
-            let y = y.max(0.0);
             if note.x != x || note.y != y || note.width != width || note.height != height {
                 note.x = x;
                 note.y = y;
@@ -264,7 +332,7 @@ mod tests {
     }
 
     #[test]
-    fn persist_writes_current_board() {
+    fn persist_writes_current_notes() {
         let (mut app, saved) = app_with_saver();
         app.create_note();
         assert!(app.persist());
@@ -293,15 +361,15 @@ mod tests {
     }
 
     #[test]
-    fn geometry_is_finite_and_clamped_in_workspace_coordinates() {
+    fn geometry_is_finite_and_preserves_negative_desktop_coordinates() {
         let (mut app, _) = app_with_saver();
         let id = app.create_note().id.clone();
         assert!(app.set_geometry(&id, -20.0, -30.0, 1.0, 2.0));
         assert_eq!(
             app.notes()[0].rect(),
             Rect {
-                x: 0.0,
-                y: 0.0,
+                x: -20.0,
+                y: -30.0,
                 width: layout::MIN_SIZE,
                 height: layout::MIN_SIZE
             }
@@ -309,6 +377,39 @@ mod tests {
         assert!(!app.set_geometry(&id, f32::NAN, 0.0, 200.0, 200.0));
         assert!(!app.set_geometry(&id, 0.0, 0.0, f32::INFINITY, 200.0));
         assert!(app.persist_if_dirty());
+    }
+
+    #[test]
+    fn disconnected_monitor_notes_are_recovered_without_collapsing() {
+        let (mut app, _) = app_with_saver();
+        let first = app.create_note().id.clone();
+        let second = app.create_note().id.clone();
+        app.set_geometry(&first, 5000.0, 2000.0, 252.0, 252.0);
+        app.set_geometry(&second, 5500.0, 2000.0, 252.0, 252.0);
+        app.set_screens(vec![Screen::default()]);
+        app.fit_note_to_desktop(&first);
+        app.fit_note_to_desktop(&second);
+        assert!(!app.notes()[0].rect().overlaps(&app.notes()[1].rect()));
+        for note in app.notes() {
+            assert!(layout::header_visible(
+                &[Screen::default()],
+                note.x,
+                note.y,
+                note.width
+            ));
+        }
+    }
+
+    #[test]
+    fn new_notes_use_the_discovered_monitor_scale() {
+        let (mut app, _) = app_with_saver();
+        let id = app.create_note().id.clone();
+        app.set_screens(vec![Screen {
+            scale: 2.0,
+            ..Screen::default()
+        }]);
+        app.place_new_note(&id);
+        assert_eq!((app.notes()[0].x, app.notes()[0].y), (64.0, 64.0));
     }
 
     #[test]

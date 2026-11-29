@@ -1,59 +1,41 @@
-import { Theme } from "ui/theme.slint";
 import { NoteCard } from "ui/note-card.slint";
-import { FlatButton } from "ui/flat-button.slint";
 
-export struct NoteData {
-    id: string,
-    text: string,
-    color-index: int,
-    x: length,
-    y: length,
-    width: length,
-    height: length,
-    z: int,
-}
-
-export component AppWindow inherits Window {
+// Every instance is a real, independent desktop window. There is no board,
+// transparent full-screen host, parent window, or shared desktop-sized surface.
+export component NoteWindow inherits Window {
     title: "Sticky Notes";
-    preferred-width: 1100px;
-    preferred-height: 720px;
-    min-width: 480px;
-    min-height: 320px;
-    background: Theme.board;
+    preferred-width: 252px;
+    preferred-height: 252px;
+    min-width: 160px;
+    min-height: 160px;
+    no-frame: true;
+    resize-border-width: 3px;
+    always-on-top: root.pinned && root.pin-supported;
+    background: transparent;
     default-font-size: 14px;
 
-    in-out property <[NoteData]> notes: [];
-    in-out property <string> active-id: "";
-    in property <string> status-text: "Saved on this computer";
-    in property <bool> save-error: false;
+    in-out property <string> text <=> paper.text;
+    in property <int> color-index: 0;
+    in property <bool> pinned: true;
+    in property <bool> pin-supported: true;
+    in property <bool> controls-active: false;
     in property <bool> can-undo-delete: false;
-    in property <length> content-width: 0px;
-    in property <length> content-height: 0px;
+    in property <string> save-error: "";
 
     callback create-requested();
-    callback delete-requested(string);
+    callback close-requested();
+    callback delete-requested();
     callback undo-delete-requested();
-    callback text-changed(string, string);
-    callback color-changed(string, int);
-    callback geometry-changed(string, length, length, length, length);
-    callback activated(string);
-    callback board-resized(length);
+    callback show-all-requested();
+    callback quit-requested();
+    callback text-changed(string);
+    callback color-changed(int);
+    callback pin-changed(bool);
+    callback activated();
+    callback resize-started() -> bool;
+    callback resized(length, length);
 
-    public function reveal-note(x: length, y: length, w: length, h: length) {
-        if w + 48px > workspace.width {
-            workspace.content-x = -max(0px, x - 24px);
-        } else if x + workspace.content-x < 0px || x + w + workspace.content-x > workspace.width {
-            workspace.content-x = min(0px, workspace.width - x - w - 24px);
-        }
-        if h + 48px > workspace.height {
-            workspace.content-y = -max(0px, y - 24px);
-        } else if y + workspace.content-y < 0px || y + h + workspace.content-y > workspace.height {
-            workspace.content-y = min(0px, workspace.height - y - h - 24px);
-        }
-    }
-
-    changed width => { root.board-resized(root.width); }
-    changed height => { root.board-resized(root.width); }
+    public function focus-editor() { paper.focus(); }
     forward-focus: shortcuts;
     shortcuts := FocusScope {
         key-pressed(event) => {
@@ -65,217 +47,33 @@ export component AppWindow inherits Window {
                 root.undo-delete-requested();
                 return accept;
             }
+            if event.modifiers.control && event.text.to-lowercase() == "q" {
+                root.quit-requested();
+                return accept;
+            }
             return reject;
         }
-
-        VerticalLayout {
-            spacing: 0;
-            padding: 0;
-            Rectangle {
-                height: Theme.toolbar-height;
-                background: Theme.toolbar;
-                Rectangle {
-                    x: 20px;
-                    y: 17px;
-                    width: 14px;
-                    height: 16px;
-                    background: Theme.yellow.darker(0.2);
-                }
-                Rectangle {
-                    x: 24px;
-                    y: 13px;
-                    width: 14px;
-                    height: 16px;
-                    background: Theme.yellow;
-                }
-                Text {
-                    x: 50px;
-                    height: 100%;
-                    text: "Sticky Notes";
-                    color: Theme.toolbar-text;
-                    font-size: 14px;
-                    font-weight: 600;
-                    vertical-alignment: center;
-                }
-                if root.can-undo-delete: FlatButton {
-                    x: 157px;
-                    y: 9px;
-                    width: 106px;
-                    height: 30px;
-                    label: "↶ Undo delete";
-                    description: "Restore deleted note (Ctrl+Shift+T)";
-                    foreground: Theme.toolbar-text;
-                    hover-color: #FFFFFF16;
-                    clicked => { root.undo-delete-requested(); }
-                }
-                Text {
-                    x: max(276px, parent.width - 372px);
-                    width: max(0px, parent.width - self.x - 150px);
-                    height: 100%;
-                    text: root.status-text;
-                    color: root.save-error ? #FFBCAC : Theme.toolbar-muted;
-                    font-size: 11px;
-                    horizontal-alignment: right;
-                    vertical-alignment: center;
-                    overflow: elide;
-                }
-                FlatButton {
-                    x: parent.width - 128px;
-                    y: 9px;
-                    width: 108px;
-                    height: 30px;
-                    label: "+  New note";
-                    description: "New note (Ctrl+N)";
-                    foreground: Theme.toolbar-text;
-                    hover-color: #FFFFFF16;
-                    border-width: 1px;
-                    border-color: #FFFFFF30;
-                    clicked => { root.create-requested(); }
-                }
-            }
-
-            Rectangle {
-                vertical-stretch: 1;
-                background: @linear-gradient(125deg, #103D5D 0%, #082B47 50%, #041B30 100%);
-                clip: true;
-
-                // Subtle light across the workspace, without a distracting grid.
-                Path {
-                    width: parent.width;
-                    height: parent.height;
-                    viewbox-width: 1100;
-                    viewbox-height: 672;
-                    fill: #3D8CBD0B;
-                    commands: "M 0 470 L 1100 160 L 1100 300 L 0 520 Z";
-                }
-                Path {
-                    width: parent.width;
-                    height: parent.height;
-                    viewbox-width: 1100;
-                    viewbox-height: 672;
-                    fill: #72BDE708;
-                    commands: "M 0 500 L 1100 360 L 1100 375 L 0 510 Z";
-                }
-
-                workspace := Flickable {
-                    width: parent.width;
-                    height: parent.height;
-                    content-width: max(self.width, root.content-width);
-                    content-height: max(self.height, root.content-height);
-                    // The paper, not the workspace, owns pointer drags.
-                    interactive: true;
-                    mouse-drag-pan-enabled: false;
-
-                    for note in root.notes: NoteCard {
-                        x: note.x;
-                        y: note.y;
-                        width: note.width;
-                        height: note.height;
-                        z: note.z;
-                        note-id: note.id;
-                        text <=> note.text;
-                        color-index: note.color-index;
-                        active: note.id == root.active-id;
-
-                        text-changed(value) => { root.text-changed(note.id, value); }
-                        color-changed(value) => { root.color-changed(note.id, value); }
-                        create-requested => { root.create-requested(); }
-                        delete-requested => { root.delete-requested(note.id); }
-                        activated => { root.activated(note.id); }
-                        moved(dx, dy) => {
-                            root.geometry-changed(note.id, self.x + dx, self.y + dy, self.width, self.height);
-                        }
-                        resized(w, h) => {
-                            root.geometry-changed(note.id, self.x, self.y, w, h);
-                        }
-                    }
-                }
-
-                // Scrollbars keep every note reachable on a crowded workspace.
-                if root.content-height > workspace.height: Rectangle {
-                    x: parent.width - 8px;
-                    width: 8px;
-                    height: parent.height;
-                    background: #00000020;
-                    Rectangle {
-                        y: -workspace.content-y / workspace.content-height * parent.height;
-                        width: 8px;
-                        height: parent.height * workspace.height / workspace.content-height;
-                        background: #FFFFFF45;
-                        TouchArea {
-                            mouse-cursor: ns-resize;
-                            moved => {
-                                if self.pressed {
-                                    workspace.content-y = max(workspace.height - workspace.content-height,
-                                        min(0px, workspace.content-y - (self.mouse-y - self.pressed-y) * workspace.content-height / workspace.height));
-                                }
-                            }
-                        }
-                    }
-                }
-                if root.content-width > workspace.width: Rectangle {
-                    y: parent.height - 8px;
-                    height: 8px;
-                    width: parent.width;
-                    background: #00000020;
-                    Rectangle {
-                        x: -workspace.content-x / workspace.content-width * parent.width;
-                        height: 8px;
-                        width: parent.width * workspace.width / workspace.content-width;
-                        background: #FFFFFF45;
-                        TouchArea {
-                            mouse-cursor: ew-resize;
-                            moved => {
-                                if self.pressed {
-                                    workspace.content-x = max(workspace.width - workspace.content-width,
-                                        min(0px, workspace.content-x - (self.mouse-x - self.pressed-x) * workspace.content-width / workspace.width));
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if root.notes.length == 0: VerticalLayout {
-                    x: (parent.width - self.width) / 2;
-                    y: (parent.height - self.height) / 2 - 20px;
-                    width: min(400px, parent.width - 48px);
-                    height: 220px;
-                    spacing: 16px;
-                    alignment: center;
-                    HorizontalLayout {
-                        alignment: center;
-                        Rectangle {
-                            width: 64px;
-                            height: 66px;
-                            background: @linear-gradient(180deg, #FFFCD0, Theme.yellow);
-                            drop-shadow-blur: 6px;
-                            drop-shadow-offset-y: 3px;
-                            drop-shadow-color: Theme.shadow;
-                            Rectangle { x: 0px; y: 0px; height: 10px; width: 100%; background: #EEEAA3; }
-                            Text { text: "+"; width: 100%; height: 100%; font-size: 30px; color: #8B895E; horizontal-alignment: center; vertical-alignment: center; }
-                        }
-                    }
-                    Text {
-                        text: "A little space for your thoughts.";
-                        color: Theme.toolbar-text;
-                        font-size: 20px;
-                        horizontal-alignment: center;
-                    }
-                    FlatButton {
-                        height: 36px;
-                        label: "+  Create your first note";
-                        foreground: Theme.toolbar-text;
-                        hover-color: #FFFFFF16;
-                        clicked => { root.create-requested(); }
-                    }
-                    Text {
-                        text: "Ctrl+N to start · No account, no cloud";
-                        color: Theme.toolbar-muted;
-                        font-size: 12px;
-                        horizontal-alignment: center;
-                    }
-                }
-            }
+        paper := NoteCard {
+            width: 100%;
+            height: 100%;
+            color-index: root.color-index;
+            active: root.controls-active;
+            pinned: root.pinned;
+            pin-supported: root.pin-supported;
+            can-undo-delete: root.can-undo-delete;
+            save-error: root.save-error;
+            create-requested => { root.create-requested(); }
+            close-requested => { root.close-requested(); }
+            delete-requested => { root.delete-requested(); }
+            undo-delete-requested => { root.undo-delete-requested(); }
+            show-all-requested => { root.show-all-requested(); }
+            quit-requested => { root.quit-requested(); }
+            text-changed(value) => { root.text-changed(value); }
+            color-changed(value) => { root.color-changed(value); }
+            pin-changed(value) => { root.pin-changed(value); }
+            activated => { root.activated(); }
+            resize-started => { root.resize-started() }
+            resized(w, h) => { root.resized(w, h); }
         }
     }
 }
