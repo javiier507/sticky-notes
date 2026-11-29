@@ -1,0 +1,273 @@
+//! Local JSON persistence for sticky notes. No network access.
+
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+
+use crate::layout::{self, Rect};
+use crate::logging;
+
+/// Classic sticky-note palette indices used by the UI.
+pub const COLOR_COUNT: i32 = 6;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NoteRecord {
+    pub id: String,
+    pub text: String,
+    pub color: i32,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub z: i32,
+}
+
+impl NoteRecord {
+    pub fn rect(&self) -> Rect {
+        Rect {
+            x: self.x,
+            y: self.y,
+            width: self.width,
+            height: self.height,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+struct NotesFile {
+    #[serde(default)]
+    notes: Vec<NoteRecord>,
+    #[serde(default)]
+    next_id: u64,
+}
+
+fn env_dir(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+#[allow(deprecated)] // `home_dir` is the right call on current Rust versions.
+fn home() -> PathBuf {
+    std::env::home_dir().unwrap_or_default()
+}
+
+pub fn config_path() -> PathBuf {
+    let base = if cfg!(windows) {
+        env_dir("APPDATA").unwrap_or_else(|| home().join("AppData").join("Roaming"))
+    } else if cfg!(target_os = "macos") {
+        home().join("Library").join("Application Support")
+    } else {
+        env_dir("XDG_CONFIG_HOME").unwrap_or_else(|| home().join(".config"))
+    };
+    base.join("sticky-notes").join("notes.json")
+}
+
+fn clamp_color(color: i32) -> i32 {
+    color.clamp(0, COLOR_COUNT - 1)
+}
+
+fn sanitize_note(mut note: NoteRecord) -> Option<NoteRecord> {
+    if note.id.trim().is_empty() {
+        return None;
+    }
+    note.color = clamp_color(note.color);
+    if !note.width.is_finite() || note.width < 160.0 {
+        note.width = layout::DEFAULT_WIDTH;
+    }
+    if !note.height.is_finite() || note.height < 160.0 {
+        note.height = layout::DEFAULT_HEIGHT;
+    }
+    if !note.x.is_finite() {
+        note.x = layout::BOARD_PADDING;
+    }
+    if !note.y.is_finite() {
+        note.y = layout::TOOLBAR_HEIGHT + layout::BOARD_PADDING;
+    }
+    Some(note)
+}
+
+/// Loads notes from disk. Missing or invalid files yield an empty board.
+/// Overlapping positions are nudged apart so a restart never stacks notes.
+pub fn load_notes(path: &Path) -> (Vec<NoteRecord>, u64) {
+    let Ok(text) = fs::read_to_string(path) else {
+        return (Vec::new(), 1);
+    };
+    let Ok(mut file) = serde_json::from_str::<NotesFile>(&text) else {
+        logging::warning(&format!(
+            "Could not parse notes file {}; starting empty",
+            path.display()
+        ));
+        return (Vec::new(), 1);
+    };
+
+    let mut notes: Vec<NoteRecord> = file
+        .notes
+        .into_iter()
+        .filter_map(sanitize_note)
+        .collect();
+
+    let mut rects: Vec<Rect> = notes.iter().map(NoteRecord::rect).collect();
+    layout::resolve_overlaps(&mut rects);
+    for (note, rect) in notes.iter_mut().zip(rects.iter()) {
+        note.x = rect.x;
+        note.y = rect.y;
+    }
+
+    if file.next_id == 0 {
+        file.next_id = notes
+            .iter()
+            .filter_map(|note| note.id.strip_prefix("note-")?.parse::<u64>().ok())
+            .max()
+            .unwrap_or(0)
+            + 1;
+    }
+
+    (notes, file.next_id.max(1))
+}
+
+/// Atomic save: write a temporary file in the same directory, then rename.
+pub fn save_notes(notes: &[NoteRecord], next_id: u64, path: &Path) -> Result<(), std::io::Error> {
+    let directory = path.parent().unwrap_or(Path::new("."));
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let temporary = directory.join(format!(".notes-{}-{nonce}.tmp", std::process::id()));
+    let payload = NotesFile {
+        notes: notes.to_vec(),
+        next_id,
+    };
+    let text = serde_json::to_string_pretty(&payload).unwrap_or_else(|_| {
+        "{\"notes\":[],\"next_id\":1}\n".into()
+    });
+
+    let result = fs::create_dir_all(directory)
+        .and_then(|()| {
+            let mut file = fs::File::create(&temporary)?;
+            file.write_all(text.as_bytes())?;
+            if !text.ends_with('\n') {
+                file.write_all(b"\n")?;
+            }
+            file.sync_all()
+        })
+        .and_then(|()| fs::rename(&temporary, path));
+
+    if let Err(error) = &result {
+        logging::warning(&format!(
+            "Could not save notes to {}: {error}",
+            path.display()
+        ));
+        if temporary.exists()
+            && let Err(cleanup) = fs::remove_file(&temporary)
+        {
+            logging::warning(&format!(
+                "Could not remove temporary file {}: {cleanup}",
+                temporary.display()
+            ));
+        }
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "sticky-notes-test-{}-{name}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+
+        fn notes_path(&self) -> PathBuf {
+            self.0.join("sticky-notes").join("notes.json")
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn missing_file_returns_empty_board() {
+        let dir = TempDir::new("missing");
+        let (notes, next_id) = load_notes(&dir.notes_path());
+        assert!(notes.is_empty());
+        assert_eq!(next_id, 1);
+    }
+
+    #[test]
+    fn round_trip_preserves_positions() {
+        let dir = TempDir::new("round-trip");
+        let path = dir.notes_path();
+        let notes = vec![
+            NoteRecord {
+                id: "note-1".into(),
+                text: "Buy milk".into(),
+                color: 2,
+                x: 40.0,
+                y: 100.0,
+                width: 240.0,
+                height: 240.0,
+                z: 1,
+            },
+            NoteRecord {
+                id: "note-2".into(),
+                text: "Call Ana".into(),
+                color: 4,
+                x: 320.0,
+                y: 140.0,
+                width: 240.0,
+                height: 240.0,
+                z: 2,
+            },
+        ];
+        save_notes(&notes, 3, &path).unwrap();
+        let (loaded, next_id) = load_notes(&path);
+        assert_eq!(next_id, 3);
+        assert_eq!(loaded, notes);
+    }
+
+    #[test]
+    fn stacked_save_is_separated_on_load() {
+        let dir = TempDir::new("stacked");
+        let path = dir.notes_path();
+        let notes = vec![
+            NoteRecord {
+                id: "note-1".into(),
+                text: "A".into(),
+                color: 0,
+                x: 40.0,
+                y: 90.0,
+                width: 240.0,
+                height: 240.0,
+                z: 1,
+            },
+            NoteRecord {
+                id: "note-2".into(),
+                text: "B".into(),
+                color: 1,
+                x: 40.0,
+                y: 90.0,
+                width: 240.0,
+                height: 240.0,
+                z: 2,
+            },
+        ];
+        save_notes(&notes, 3, &path).unwrap();
+        let (loaded, _) = load_notes(&path);
+        assert!(!loaded[0].rect().overlaps(&loaded[1].rect()));
+    }
+}

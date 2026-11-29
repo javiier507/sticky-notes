@@ -1,0 +1,29 @@
+[package]
+name = "sticky-notes"
+version = "0.1.0"
+edition = "2024"
+description = "Offline sticky notes desktop app"
+license = "MIT"
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "accessibility"] }
+
+[build-dependencies]
+slint-build = "1.19"
+
+[dev-dependencies]
+i-slint-backend-testing = "=1.19.0"
+
+# No debug info in dependencies: target/ is much smaller and
+# builds are faster. This crate's own code still debugs the same way.
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

@@ -1,0 +1,218 @@
+import { Theme } from "theme.slint";
+
+export component ColorDot inherits Rectangle {
+    in-out property <color> swatch;
+    in-out property <bool> selected: false;
+    callback clicked();
+
+    width: 18px;
+    height: 18px;
+    border-radius: self.width / 2;
+    background: root.swatch;
+    border-width: root.selected ? 2px : 1px;
+    border-color: root.selected ? Theme.ink : #00000033;
+
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => { root.clicked(); }
+    }
+
+    animate border-width { duration: 120ms; }
+}
+
+export component NoteCard inherits Rectangle {
+    in-out property <string> note-id;
+    in-out property <string> text;
+    in-out property <int> color-index: 0;
+    in-out property <bool> active: false;
+
+    callback text-changed(string);
+    callback color-changed(int);
+    callback delete-requested();
+    callback activated();
+    callback moved(length, length);
+    callback resize-ended(length, length);
+
+    private property <color> paper:
+        color-index == 1 ? Theme.pink :
+        color-index == 2 ? Theme.blue :
+        color-index == 3 ? Theme.green :
+        color-index == 4 ? Theme.orange :
+        color-index == 5 ? Theme.lavender :
+        Theme.yellow;
+
+    width: 240px;
+    height: 240px;
+    background: root.paper;
+    border-radius: Theme.radius-note;
+    drop-shadow-blur: root.active ? 18px : 10px;
+    drop-shadow-offset-y: root.active ? 8px : 4px;
+    drop-shadow-color: Theme.shadow;
+    border-width: root.active ? 1.5px : 1px;
+    border-color: #00000018;
+
+    animate drop-shadow-blur { duration: 140ms; }
+    animate drop-shadow-offset-y { duration: 140ms; }
+
+    // Header drag strip — absolute fill so the whole bar is draggable.
+    header := Rectangle {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: 36px;
+        background: #00000010;
+        border-top-left-radius: Theme.radius-note;
+        border-top-right-radius: Theme.radius-note;
+
+        Text {
+            x: 10px;
+            y: 0;
+            width: parent.width - 44px;
+            height: parent.height;
+            text: "Sticky";
+            color: Theme.ink-soft;
+            font-size: 11px;
+            font-weight: 600;
+            letter-spacing: 0.4px;
+            vertical-alignment: center;
+        }
+
+        drag := TouchArea {
+            x: 0;
+            y: 0;
+            width: parent.width - 36px;
+            height: parent.height;
+            mouse-cursor: move;
+            moved => {
+                if self.pressed {
+                    root.moved(self.mouse-x - self.pressed-x, self.mouse-y - self.pressed-y);
+                }
+            }
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down {
+                    root.activated();
+                }
+            }
+        }
+
+        delete-btn := TouchArea {
+            x: parent.width - 34px;
+            y: 4px;
+            width: 28px;
+            height: 28px;
+            clicked => { root.delete-requested(); }
+
+            Rectangle {
+                width: parent.width;
+                height: parent.height;
+                border-radius: 6px;
+                background: delete-btn.has-hover ? #00000018 : transparent;
+
+                Text {
+                    text: "×";
+                    color: Theme.ink-soft;
+                    font-size: 18px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    width: 100%;
+                    height: 100%;
+                }
+            }
+        }
+    }
+
+    body := Rectangle {
+        x: 0;
+        y: 36px;
+        width: parent.width;
+        height: parent.height - 36px;
+        background: transparent;
+
+        VerticalLayout {
+            padding: 12px;
+            padding-top: 10px;
+            spacing: 8px;
+
+            editor := TextInput {
+                vertical-stretch: 1;
+                text: root.text;
+                color: Theme.ink;
+                font-size: 15px;
+                wrap: word-wrap;
+                single-line: false;
+                edited => {
+                    root.text = self.text;
+                    root.text-changed(self.text);
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                height: 22px;
+
+                ColorDot {
+                    swatch: Theme.yellow;
+                    selected: root.color-index == 0;
+                    clicked => { root.color-changed(0); }
+                }
+                ColorDot {
+                    swatch: Theme.pink;
+                    selected: root.color-index == 1;
+                    clicked => { root.color-changed(1); }
+                }
+                ColorDot {
+                    swatch: Theme.blue;
+                    selected: root.color-index == 2;
+                    clicked => { root.color-changed(2); }
+                }
+                ColorDot {
+                    swatch: Theme.green;
+                    selected: root.color-index == 3;
+                    clicked => { root.color-changed(3); }
+                }
+                ColorDot {
+                    swatch: Theme.orange;
+                    selected: root.color-index == 4;
+                    clicked => { root.color-changed(4); }
+                }
+                ColorDot {
+                    swatch: Theme.lavender;
+                    selected: root.color-index == 5;
+                    clicked => { root.color-changed(5); }
+                }
+            }
+        }
+    }
+
+    resize-grip := TouchArea {
+        x: parent.width - 18px;
+        y: parent.height - 18px;
+        width: 18px;
+        height: 18px;
+        mouse-cursor: nwse-resize;
+        moved => {
+            if self.pressed {
+                root.activated();
+                root.width = max(160px, root.width + (self.mouse-x - self.pressed-x));
+                root.height = max(160px, root.height + (self.mouse-y - self.pressed-y));
+            }
+        }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.up {
+                root.resize-ended(root.width, root.height);
+            }
+        }
+
+        Path {
+            width: 10px;
+            height: 10px;
+            x: 4px;
+            y: 4px;
+            stroke: Theme.ink-soft;
+            stroke-width: 1.5px;
+            commands: "M 0 10 L 10 0 M 4 10 L 10 4 M 8 10 L 10 8";
+        }
+    }
+}

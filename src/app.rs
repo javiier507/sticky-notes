@@ -1,0 +1,271 @@
+//! Application state for the sticky-notes board. Independent of Slint so it
+//! can be unit-tested without a window.
+
+use crate::layout::{self, Rect};
+use crate::store::{self, NoteRecord};
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ViewNote {
+    pub id: String,
+    pub text: String,
+    pub color: i32,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub z: i32,
+}
+
+impl From<&NoteRecord> for ViewNote {
+    fn from(note: &NoteRecord) -> Self {
+        Self {
+            id: note.id.clone(),
+            text: note.text.clone(),
+            color: note.color,
+            x: note.x,
+            y: note.y,
+            width: note.width,
+            height: note.height,
+            z: note.z,
+        }
+    }
+}
+
+impl From<&ViewNote> for NoteRecord {
+    fn from(note: &ViewNote) -> Self {
+        Self {
+            id: note.id.clone(),
+            text: note.text.clone(),
+            color: note.color,
+            x: note.x,
+            y: note.y,
+            width: note.width,
+            height: note.height,
+            z: note.z,
+        }
+    }
+}
+
+pub struct Application {
+    notes: Vec<ViewNote>,
+    next_id: u64,
+    next_z: i32,
+    board_width: f32,
+    dirty: bool,
+    save: Box<dyn FnMut(&[NoteRecord], u64) -> bool>,
+}
+
+impl Application {
+    pub fn new(
+        notes: Vec<NoteRecord>,
+        next_id: u64,
+        save: Box<dyn FnMut(&[NoteRecord], u64) -> bool>,
+    ) -> Self {
+        let next_z = notes.iter().map(|note| note.z).max().unwrap_or(0) + 1;
+        Self {
+            notes: notes.iter().map(ViewNote::from).collect(),
+            next_id: next_id.max(1),
+            next_z: next_z.max(1),
+            board_width: 1200.0,
+            dirty: false,
+            save,
+        }
+    }
+
+    pub fn system() -> Self {
+        let path = store::config_path();
+        let (notes, next_id) = store::load_notes(&path);
+        Self::new(
+            notes,
+            next_id,
+            Box::new(move |notes, next_id| store::save_notes(notes, next_id, &path).is_ok()),
+        )
+    }
+
+    pub fn notes(&self) -> &[ViewNote] {
+        &self.notes
+    }
+
+    pub fn set_board_width(&mut self, width: f32) {
+        if width.is_finite() && width > 0.0 {
+            self.board_width = width;
+        }
+    }
+
+    pub fn create_note(&mut self) -> &ViewNote {
+        let existing: Vec<Rect> = self.notes.iter().map(|note| note.rect()).collect();
+        let (x, y) = layout::find_free_position(
+            &existing,
+            layout::DEFAULT_WIDTH,
+            layout::DEFAULT_HEIGHT,
+            self.board_width,
+        );
+        let id = format!("note-{}", self.next_id);
+        self.next_id += 1;
+        let color = ((self.notes.len()) as i32) % store::COLOR_COUNT;
+        let z = self.next_z;
+        self.next_z += 1;
+        self.notes.push(ViewNote {
+            id,
+            text: String::new(),
+            color,
+            x,
+            y,
+            width: layout::DEFAULT_WIDTH,
+            height: layout::DEFAULT_HEIGHT,
+            z,
+        });
+        self.dirty = true;
+        self.notes.last().expect("just pushed")
+    }
+
+    pub fn delete_note(&mut self, id: &str) -> bool {
+        let before = self.notes.len();
+        self.notes.retain(|note| note.id != id);
+        if self.notes.len() != before {
+            self.dirty = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn set_text(&mut self, id: &str, text: String) -> bool {
+        if let Some(note) = self.notes.iter_mut().find(|note| note.id == id) {
+            if note.text != text {
+                note.text = text;
+                self.dirty = true;
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn set_color(&mut self, id: &str, color: i32) -> bool {
+        let color = color.clamp(0, store::COLOR_COUNT - 1);
+        if let Some(note) = self.notes.iter_mut().find(|note| note.id == id) {
+            if note.color != color {
+                note.color = color;
+                self.dirty = true;
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn set_geometry(&mut self, id: &str, x: f32, y: f32, width: f32, height: f32) -> bool {
+        if let Some(note) = self.notes.iter_mut().find(|note| note.id == id) {
+            let width = width.max(160.0);
+            let height = height.max(160.0);
+            let x = x.max(0.0);
+            let y = y.max(layout::TOOLBAR_HEIGHT);
+            if note.x != x || note.y != y || note.width != width || note.height != height {
+                note.x = x;
+                note.y = y;
+                note.width = width;
+                note.height = height;
+                self.dirty = true;
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn bring_to_front(&mut self, id: &str) -> bool {
+        if let Some(note) = self.notes.iter_mut().find(|note| note.id == id) {
+            if note.z != self.next_z - 1 {
+                note.z = self.next_z;
+                self.next_z += 1;
+                self.dirty = true;
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn persist_if_dirty(&mut self) -> bool {
+        if !self.dirty {
+            return true;
+        }
+        let records: Vec<NoteRecord> = self.notes.iter().map(NoteRecord::from).collect();
+        if (self.save)(&records, self.next_id) {
+            self.dirty = false;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn persist(&mut self) -> bool {
+        self.dirty = true;
+        self.persist_if_dirty()
+    }
+}
+
+impl ViewNote {
+    fn rect(&self) -> Rect {
+        Rect {
+            x: self.x,
+            y: self.y,
+            width: self.width,
+            height: self.height,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    fn app_with_saver() -> (Application, Rc<RefCell<Vec<NoteRecord>>>) {
+        let saved = Rc::new(RefCell::new(Vec::new()));
+        let sink = saved.clone();
+        let app = Application::new(
+            Vec::new(),
+            1,
+            Box::new(move |notes, _| {
+                *sink.borrow_mut() = notes.to_vec();
+                true
+            }),
+        );
+        (app, saved)
+    }
+
+    #[test]
+    fn create_note_assigns_unique_ids_and_positions() {
+        let (mut app, _) = app_with_saver();
+        let first_id = app.create_note().id.clone();
+        let second_id = app.create_note().id.clone();
+        assert_ne!(first_id, second_id);
+        assert!(!app.notes()[0].rect().overlaps(&app.notes()[1].rect()));
+    }
+
+    #[test]
+    fn persist_writes_current_board() {
+        let (mut app, saved) = app_with_saver();
+        app.create_note();
+        assert!(app.persist());
+        assert_eq!(saved.borrow().len(), 1);
+    }
+
+    #[test]
+    fn delete_and_edit_mark_dirty_state() {
+        let (mut app, saved) = app_with_saver();
+        let id = app.create_note().id.clone();
+        app.set_text(&id, "hello".into());
+        app.set_color(&id, 3);
+        app.set_geometry(&id, 50.0, 90.0, 200.0, 200.0);
+        assert!(app.persist_if_dirty());
+        assert_eq!(saved.borrow()[0].text, "hello");
+        assert_eq!(saved.borrow()[0].color, 3);
+        app.delete_note(&id);
+        assert!(app.persist_if_dirty());
+        assert!(saved.borrow().is_empty());
+    }
+}

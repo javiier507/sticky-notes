@@ -1,0 +1,200 @@
+import { Theme } from "ui/theme.slint";
+import { NoteCard } from "ui/note-card.slint";
+
+export struct NoteData {
+    id: string,
+    text: string,
+    color-index: int,
+    x: length,
+    y: length,
+    width: length,
+    height: length,
+    z: int,
+}
+
+export component AppWindow inherits Window {
+    title: "Sticky Notes";
+    preferred-width: 1100px;
+    preferred-height: 720px;
+    background: Theme.board;
+    default-font-size: 14px;
+
+    in-out property <[NoteData]> notes: [];
+    in-out property <string> active-id: "";
+    in property <string> status-text: "Local only · saved on this computer";
+
+    callback create-requested();
+    callback delete-requested(string);
+    callback text-changed(string, string);
+    callback color-changed(string, int);
+    callback geometry-changed(string, length, length, length, length);
+    callback activated(string);
+    callback board-resized(length);
+
+    changed width => {
+        root.board-resized(root.width);
+    }
+
+    VerticalLayout {
+        spacing: 0;
+        padding: 0;
+
+        toolbar := Rectangle {
+            height: Theme.toolbar-height;
+            width: 100%;
+            background: Theme.toolbar;
+
+            VerticalLayout {
+                x: 20px;
+                y: 0;
+                width: parent.width - 172px;
+                height: 100%;
+                alignment: center;
+                spacing: 2px;
+                Text {
+                    text: "Sticky Notes";
+                    color: Theme.toolbar-text;
+                    font-size: 18px;
+                    font-weight: 700;
+                }
+                Text {
+                    text: root.status-text;
+                    color: Theme.toolbar-muted;
+                    font-size: 12px;
+                }
+            }
+
+            new-btn := TouchArea {
+                x: parent.width - 152px;
+                y: (parent.height - 40px) / 2;
+                width: 132px;
+                height: 40px;
+                clicked => { root.create-requested(); }
+
+                Rectangle {
+                    width: parent.width;
+                    height: parent.height;
+                    border-radius: Theme.radius-button;
+                    background: new-btn.pressed ? #E6B83A : Theme.accent;
+
+                    Text {
+                        text: "+ New note";
+                        color: Theme.accent-text;
+                        font-size: 14px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        width: 100%;
+                        height: 100%;
+                    }
+
+                    animate background { duration: 120ms; }
+                }
+            }
+        }
+
+        board := Rectangle {
+            vertical-stretch: 1;
+            width: 100%;
+            background: Theme.board;
+            clip: true;
+
+            // Soft desk grid for atmosphere without competing with notes.
+            for row[index] in 12: Rectangle {
+                y: 48px + index * 56px;
+                width: parent.width;
+                height: 1px;
+                background: Theme.board-grid;
+                opacity: 0.55;
+            }
+
+            if root.notes.length == 0: Rectangle {
+                width: 100%;
+                height: 100%;
+                background: transparent;
+
+                VerticalLayout {
+                    width: 100%;
+                    height: 100%;
+                    alignment: center;
+                    spacing: 14px;
+                    padding: 24px;
+
+                    Text {
+                        text: "No sticky notes yet";
+                        color: Theme.ink-soft;
+                        font-size: 22px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        width: 100%;
+                    }
+                    Text {
+                        text: "Create one and drag it anywhere on the board.\nPositions are saved locally so notes never stack on restart.";
+                        color: Theme.ink-soft;
+                        font-size: 14px;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                        width: 100%;
+                    }
+                    HorizontalLayout {
+                        alignment: center;
+                        width: 100%;
+                        TouchArea {
+                            width: 160px;
+                            height: 42px;
+                            clicked => { root.create-requested(); }
+                            Rectangle {
+                                width: 100%;
+                                height: 100%;
+                                border-radius: Theme.radius-button;
+                                background: Theme.toolbar;
+                                Text {
+                                    text: "Create note";
+                                    color: Theme.toolbar-text;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                    width: 100%;
+                                    height: 100%;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            for note[index] in root.notes: NoteCard {
+                x: note.x;
+                y: note.y;
+                width: note.width;
+                height: note.height;
+                z: note.z;
+                note-id: note.id;
+                text: note.text;
+                color-index: note.color-index;
+                active: note.id == root.active-id;
+
+                text-changed(value) => {
+                    root.text-changed(note.id, value);
+                }
+                color-changed(value) => {
+                    root.color-changed(note.id, value);
+                }
+                delete-requested => {
+                    root.delete-requested(note.id);
+                }
+                activated => {
+                    root.activated(note.id);
+                }
+                moved(dx, dy) => {
+                    // Drive position through the model so the x/y bindings stay
+                    // coherent and the TouchArea keeps its pressed state.
+                    root.geometry-changed(note.id, self.x + dx, self.y + dy, self.width, self.height);
+                }
+                resize-ended(w, h) => {
+                    root.geometry-changed(note.id, self.x, self.y, w, h);
+                }
+            }
+        }
+    }
+}

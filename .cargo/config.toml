@@ -1,0 +1,3 @@
+[alias]
+# Keep the same alias shape as related desktop tools in this workspace.
+run-app = "run"
