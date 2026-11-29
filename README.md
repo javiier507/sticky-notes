@@ -102,7 +102,7 @@ cargo build
 python3 tests/native_desktop.py
 ```
 
-It requires Python 3, libX11 and libXtst. It temporarily opens two test notes and an unrelated test window, verifies that activating another app covers inactive notes (even during autosave), checks legacy pin migration and explicit opt-in pins, moves/resizes through the window manager, checks autosave, closes individual windows and verifies exact geometry after restarting. Header mouse gestures are also tested when the compositor permits XTest; GNOME Wayland can block synthetic pointer input. The test uses a temporary configuration directory, closes only its own windows, and attempts to restore the original pointer and focus.
+It requires Python 3, libX11, libXtst and libXrandr. It temporarily opens two test notes and an unrelated test window, verifies that activating another app covers inactive notes (even during autosave), checks legacy pin migration and explicit opt-in pins, moves/resizes through the window manager, checks autosave, closes individual windows and verifies exact geometry after restarting. On a sufficiently large display, it also checks two vertically arranged notes on the rightmost monitor across three launches and recovery of off-screen notes without DPI-induced overlap. Header mouse gestures are also tested when the compositor permits XTest; GNOME Wayland can block synthetic pointer input. The test uses a temporary configuration directory, closes only its own windows, and attempts to restore the original pointer and focus.
 
 ## Data location
 
@@ -112,7 +112,7 @@ It requires Python 3, libX11 and libXtst. It temporarily opens two test notes an
 | macOS | `~/Library/Application Support/sticky-notes/notes.json` |
 | Windows | `%APPDATA%\sticky-notes\notes.json` |
 
-Positions are physical desktop coordinates; note sizes are logical pixels. Intentional overlaps are preserved. Older, unversioned files have their automatic pin settings cleared once on upgrade, without changing note content or geometry. Notes without a pin setting are normal windows; explicitly enabled pins in the new format survive restarts. On startup, notes outside the current display layout are brought back onto a visible screen.
+Positions are physical desktop coordinates; note sizes are logical pixels. Intentional overlaps are preserved. Older, unversioned files have their automatic pin settings cleared once on upgrade, without changing note content or geometry. Notes without a pin setting are normal windows; explicitly enabled pins in the new format survive restarts. On startup, saved positions are kept untouched until the native monitor layout and DPI scales are available. Only then are notes outside the current display layout brought back onto a visible screen.
 
 ## Project layout
 

@@ -401,6 +401,73 @@ mod tests {
     }
 
     #[test]
+    fn restored_right_hand_notes_keep_their_positions_on_scaled_monitors() {
+        let (mut app, saved) = app_with_saver();
+        let first = app.create_note().id.clone();
+        let second = app.create_note().id.clone();
+        app.set_geometry(&first, 7400.0, 150.0, 252.0, 252.0);
+        app.set_geometry(&second, 7400.0, 850.0, 252.0, 252.0);
+        let original = app.notes().to_vec();
+        app.set_screens(vec![
+            Screen {
+                bounds: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 5120.0,
+                    height: 2160.0,
+                },
+                scale: 2.0,
+            },
+            Screen {
+                bounds: Rect {
+                    x: 5120.0,
+                    y: 0.0,
+                    width: 3072.0,
+                    height: 1920.0,
+                },
+                scale: 2.0,
+            },
+        ]);
+        app.fit_note_to_desktop(&first);
+        app.fit_note_to_desktop(&second);
+        assert_eq!(app.notes(), original);
+        assert!(app.persist());
+        assert_eq!(saved.borrow()[0].rect(), original[0].rect());
+        assert_eq!(saved.borrow()[1].rect(), original[1].rect());
+    }
+
+    #[test]
+    fn disconnected_monitor_recovery_uses_physical_sizes_at_double_scale() {
+        let (mut app, _) = app_with_saver();
+        let first = app.create_note().id.clone();
+        let second = app.create_note().id.clone();
+        app.set_geometry(&first, 10000.0, 2000.0, 252.0, 252.0);
+        app.set_geometry(&second, 10500.0, 2000.0, 252.0, 252.0);
+        let screen = Screen {
+            bounds: Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 1920.0,
+                height: 1080.0,
+            },
+            scale: 2.0,
+        };
+        app.set_screens(vec![screen]);
+        app.fit_note_to_desktop(&first);
+        app.fit_note_to_desktop(&second);
+        let rects = app.desktop_rects();
+        assert!(!rects[0].overlaps(&rects[1]));
+        for note in app.notes() {
+            assert!(layout::header_visible(
+                &[screen],
+                note.x,
+                note.y,
+                note.width
+            ));
+        }
+    }
+
+    #[test]
     fn new_notes_use_the_discovered_monitor_scale() {
         let (mut app, _) = app_with_saver();
         let id = app.create_note().id.clone();

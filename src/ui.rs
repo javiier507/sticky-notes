@@ -17,9 +17,17 @@ slint::include_modules!();
 pub type SharedApp = Rc<RefCell<Application>>;
 const SAVE_DEBOUNCE: Duration = Duration::from_millis(350);
 
+#[derive(Clone, Copy)]
+enum PendingGeometry {
+    Restore,
+    New,
+    Applying,
+}
+
 pub struct Desktop {
     app: SharedApp,
     windows: RefCell<HashMap<String, NoteWindow>>,
+    pending_geometry: RefCell<HashMap<String, PendingGeometry>>,
     save_timer: Timer,
     position_supported: bool,
 }
@@ -29,6 +37,7 @@ impl Desktop {
         Rc::new(Self {
             app,
             windows: RefCell::new(HashMap::new()),
+            pending_geometry: RefCell::new(HashMap::new()),
             save_timer: Timer::default(),
             position_supported,
         })
@@ -57,16 +66,20 @@ impl Desktop {
     pub fn create_note(self: &Rc<Self>) -> Result<String, slint::PlatformError> {
         self.capture_all_geometry();
         let id = self.app.borrow_mut().create_note().id.clone();
-        self.show_note(&id)?;
-        // The first native window discovers the real monitor scale/layout.
-        // Place new paper using that information, not the bootstrap fallback.
-        self.app.borrow_mut().place_new_note(&id);
-        self.apply_note_geometry(&id);
+        self.show_note_with_placement(&id, PendingGeometry::New)?;
         self.schedule_save();
         Ok(id)
     }
 
     fn show_note(self: &Rc<Self>, id: &str) -> Result<(), slint::PlatformError> {
+        self.show_note_with_placement(id, PendingGeometry::Restore)
+    }
+
+    fn show_note_with_placement(
+        self: &Rc<Self>,
+        id: &str,
+        placement: PendingGeometry,
+    ) -> Result<(), slint::PlatformError> {
         if let Some(window) = self.window(id) {
             native::focus(window.window());
             return Ok(());
@@ -98,22 +111,56 @@ impl Desktop {
             self.position_supported,
         );
         self.bind(&window, id);
+        self.pending_geometry
+            .borrow_mut()
+            .insert(id.to_owned(), placement);
         self.windows
             .borrow_mut()
             .insert(id.to_owned(), window.clone_strong());
         if let Err(error) = window.show() {
             self.windows.borrow_mut().remove(id);
+            self.pending_geometry.borrow_mut().remove(id);
             return Err(error);
         }
-        // Native handles/monitors exist here when called from the event loop.
-        // A missing monitor list in headless tests keeps the safe default screen.
-        self.app
-            .borrow_mut()
-            .set_screens(native::screens(window.window()));
-        self.app.borrow_mut().fit_note_to_desktop(id);
-        self.apply_note_geometry(id);
+        // show() may only queue native-window creation. Until a native event
+        // supplies real monitors, keep the saved geometry untouched.
+        self.initialize_note_geometry(id);
         window.invoke_focus_editor();
         Ok(())
+    }
+
+    fn initialize_note_geometry(self: &Rc<Self>, id: &str) {
+        let placement = self.pending_geometry.borrow().get(id).copied();
+        let Some(placement @ (PendingGeometry::Restore | PendingGeometry::New)) = placement else {
+            return;
+        };
+        let Some(window) = self.window(id) else {
+            return;
+        };
+        let screens: Vec<_> = native::screens(window.window())
+            .into_iter()
+            .filter(crate::layout::Screen::valid)
+            .collect();
+        if screens.is_empty() {
+            return;
+        }
+        // Native setters may synchronously deliver events. Keep capture blocked
+        // until all setters finish, and do not recursively initialize the note.
+        self.pending_geometry
+            .borrow_mut()
+            .insert(id.to_owned(), PendingGeometry::Applying);
+        {
+            let mut app = self.app.borrow_mut();
+            app.set_screens(screens);
+            match placement {
+                PendingGeometry::New => app.place_new_note(id),
+                PendingGeometry::Restore => app.fit_note_to_desktop(id),
+                PendingGeometry::Applying => unreachable!(),
+            }
+        }
+        self.apply_note_geometry(id);
+        self.pending_geometry.borrow_mut().remove(id);
+        self.schedule_save();
     }
 
     fn apply_note_geometry(&self, id: &str) {
@@ -272,6 +319,10 @@ impl Desktop {
             .window()
             .on_winit_window_event(move |native_window, event| {
                 if let Some(desktop) = weak.upgrade() {
+                    let was_pending = desktop.pending_geometry.borrow().contains_key(&note_id);
+                    if was_pending {
+                        desktop.initialize_note_geometry(&note_id);
+                    }
                     match event {
                         winit::event::WindowEvent::Moved(_)
                         | winit::event::WindowEvent::Resized(_)
@@ -280,7 +331,11 @@ impl Desktop {
                                 .app
                                 .borrow_mut()
                                 .set_screens(native::screens(native_window));
-                            desktop.capture_geometry(&note_id);
+                            // This first event can describe the WM's temporary
+                            // placement, before our restored geometry is applied.
+                            if !was_pending {
+                                desktop.capture_geometry(&note_id);
+                            }
                             desktop.schedule_save();
                         }
                         winit::event::WindowEvent::Focused(active) => {
@@ -310,6 +365,9 @@ impl Desktop {
     /// Capture real desktop positions, including WM/keyboard moves and native
     /// resize operations, not just gestures initiated by our own controls.
     pub fn capture_geometry(&self, id: &str) {
+        if self.pending_geometry.borrow().contains_key(id) {
+            return;
+        }
         let Some(window) = self.window(id) else {
             return;
         };
@@ -397,6 +455,7 @@ impl Desktop {
     }
 
     fn hide_note(&self, id: &str) {
+        self.pending_geometry.borrow_mut().remove(id);
         let window = self.windows.borrow_mut().remove(id);
         if let Some(window) = window {
             let _ = window.hide();

@@ -2,7 +2,7 @@
 """Opt-in X11/XWayland smoke test against real native windows and the WM.
 
 Run after cargo build: python3 tests/native_desktop.py
-Uses only Python's standard library plus libX11/libXtst. All notes and saves
+Uses only Python's standard library plus libX11/libXtst/libXrandr. All notes and saves
 are isolated in a temporary config directory. Only the spawned app is closed.
 """
 
@@ -39,6 +39,19 @@ class ClientMessage(c.Structure):
 
 class Event(c.Union):
     _fields_ = [("client", ClientMessage), ("padding", c.c_long * 24)]
+
+
+class XErrorEvent(c.Structure):
+    _fields_ = [("type", c.c_int), ("display", c.c_void_p), ("resourceid", c.c_ulong),
+                ("serial", c.c_ulong), ("error_code", c.c_ubyte),
+                ("request_code", c.c_ubyte), ("minor_code", c.c_ubyte)]
+
+
+class MonitorInfo(c.Structure):
+    _fields_ = [("name", c.c_ulong), ("primary", c.c_int), ("automatic", c.c_int),
+                ("noutput", c.c_int), ("x", c.c_int), ("y", c.c_int),
+                ("width", c.c_int), ("height", c.c_int),
+                ("mwidth", c.c_int), ("mheight", c.c_int), ("outputs", c.POINTER(c.c_ulong))]
 
 
 class X11:
@@ -78,6 +91,20 @@ class X11:
         if not self.display:
             raise RuntimeError("An X11 or XWayland DISPLAY is required")
         self.root = self.x.XDefaultRootWindow(self.display)
+        # The WM's client list may still contain a window destroyed between
+        # enumeration and a property query. Ignore only that expected race;
+        # retain Xlib's default handling for every other protocol error.
+        error_handler = c.CFUNCTYPE(c.c_int, c.c_void_p, c.POINTER(XErrorEvent))
+        self.x.XSetErrorHandler.argtypes = [error_handler]
+        self.x.XSetErrorHandler.restype = error_handler
+
+        def handle_error(display, event):
+            if event.contents.error_code == 3:  # BadWindow
+                return 0
+            return self.previous_error_handler(display, event)
+
+        self.error_handler = error_handler(handle_error)
+        self.previous_error_handler = self.x.XSetErrorHandler(self.error_handler)
 
     def atom(self, name):
         return self.x.XInternAtom(self.display, name.encode(), 0)
@@ -98,6 +125,18 @@ class X11:
     def windows(self, pid):
         return [w for w in self.property(self.root, "_NET_CLIENT_LIST")
                 if self.property(w, "_NET_WM_PID") == [pid]]
+
+    def monitor_bounds(self):
+        randr = c.CDLL(ctypes.util.find_library("Xrandr"))
+        randr.XRRGetMonitors.argtypes = [c.c_void_p, c.c_ulong, c.c_int, c.POINTER(c.c_int)]
+        randr.XRRGetMonitors.restype = c.POINTER(MonitorInfo)
+        randr.XRRFreeMonitors.argtypes = [c.POINTER(MonitorInfo)]
+        count = c.c_int()
+        monitors = randr.XRRGetMonitors(self.display, self.root, 1, c.byref(count))
+        try:
+            return [(m.x, m.y, m.width, m.height) for m in monitors[:count.value]]
+        finally:
+            randr.XRRFreeMonitors(monitors)
 
     def geometry(self, window):
         root, child = c.c_ulong(), c.c_ulong()
@@ -246,6 +285,7 @@ def main():
                     process = launch()
                     restored = wait_for(lambda: x11.windows(process.pid) if len(x11.windows(process.pid)) == 2 else None, "windows restored on restart")
                     wait_for(lambda: resized in [x11.geometry(w) for w in restored], "exact native geometry restored")
+                    time.sleep(0.6)  # Let both windows finish mapping before testing activation.
                     x11.activate(background)
                     wait_for(lambda: all(x11.stacked_above(background, w) for w in restored), "restored notes remain normal windows")
                     for window in restored:
@@ -269,6 +309,65 @@ def main():
                     for window in opted_in:
                         x11.close(window)
                     assert process.wait(timeout=8) == 0
+                    # Regression: notes on the far right must not be recovered
+                    # onto the provisional 1200x800 screen during native startup.
+                    # Both windows, including the untouched one, must survive
+                    # repeated launches at the real display's DPI scale.
+                    bx, by, bw, bh = max(x11.monitor_bounds(), key=lambda b: b[0] + b[2])
+                    paper = round(160 * original[2] / 252)
+                    workarea = x11.property(x11.root, "_NET_WORKAREA")
+                    top = max(by + 64, workarea[1] + 16 if workarea else by + 64)
+                    if bw >= paper + 128 and top + 2 * paper + 64 <= by + bh - 64:
+                        right = bx + bw - paper - 64
+                        expected = [(right, top, paper, paper), (right, top + paper + 64, paper, paper)]
+                        for note, rect in zip(records, expected):
+                            note.update(pinned=False, x=rect[0], y=rect[1], width=160, height=160)
+                        path.write_text(json.dumps(dict(version=1, notes=records, next_id=3)))
+                        for _ in range(3):
+                            process = launch()
+                            restored = wait_for(lambda: x11.windows(process.pid) if len(x11.windows(process.pid)) == 2 else None,
+                                                "two right-hand notes restored")
+                            wait_for(lambda: sorted(x11.geometry(w) for w in restored) == expected,
+                                     "both right-hand positions and sizes restored")
+                            time.sleep(0.6)
+                            saved = json.loads(path.read_text())["notes"]
+                            assert sorted((round(n["x"]), round(n["y"])) for n in saved) == [r[:2] for r in expected]
+                            assert all(n["width"] == n["height"] == 160 for n in saved)
+                            for window in restored:
+                                x11.close(window)
+                            assert process.wait(timeout=8) == 0
+                        print("PASS: two vertically arranged right-hand notes preserve geometry across three launches")
+
+                        # Real off-screen notes still need recovery, using the
+                        # physical paper sizes rather than the bootstrap scale.
+                        for note in records:
+                            note.update(x=100000, y=100000)
+                        path.write_text(json.dumps(dict(version=1, notes=records, next_id=3)))
+                        process = launch()
+                        recovered = wait_for(lambda: x11.windows(process.pid) if len(x11.windows(process.pid)) == 2 else None,
+                                             "disconnected-monitor notes recovered")
+                        bounds = x11.monitor_bounds()
+
+                        def recovered_without_overlap():
+                            rects = sorted(x11.geometry(w) for w in recovered)
+                            for rx, ry, rw, rh in rects:
+                                if not any(rx >= mx and ry >= my and rx + rw <= mx + mw and ry + rh <= my + mh
+                                           for mx, my, mw, mh in bounds):
+                                    return False
+                            ax, ay, aw, ah = rects[0]
+                            bx, by, bw, bh = rects[1]
+                            return ax + aw <= bx or bx + bw <= ax or ay + ah <= by or by + bh <= ay
+
+                        wait_for(recovered_without_overlap, "recovered notes are visible and do not overlap")
+                        time.sleep(0.6)
+                        assert sorted((round(n["x"]), round(n["y"])) for n in json.loads(path.read_text())["notes"]) == sorted(
+                            x11.geometry(w)[:2] for w in recovered)
+                        for window in recovered:
+                            x11.close(window)
+                        assert process.wait(timeout=8) == 0
+                        print("PASS: genuinely off-screen notes are recovered without DPI-induced overlap")
+                    else:
+                        print("INFO: display is too small for the vertical right-hand restart fixture")
                     print("PASS: normal focus-based stacking, legacy pin migration, explicit per-note pins,")
                     print("      independent windows, native moves/resizes, autosave, safe close, and restart")
                 except Exception:

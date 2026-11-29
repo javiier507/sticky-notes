@@ -233,6 +233,31 @@ fn independent_window_lifecycle_and_editing() {
     );
     restarted.quit();
 
+    // Native creation is deferred: an unavailable monitor list must not make
+    // valid right-hand desktop positions look disconnected or overwrite them.
+    let mut right_hand_records = records.clone();
+    for (index, note) in right_hand_records.iter_mut().enumerate() {
+        note.x = 7400.0;
+        note.y = 150.0 + index as f32 * 700.0;
+    }
+    let app = Rc::new(RefCell::new(Application::new(
+        right_hand_records.clone(),
+        next_id,
+        Box::new(|_, _| true),
+    )));
+    let desktop = Desktop::new(app.clone(), true);
+    desktop.start().unwrap();
+    tick();
+    desktop.capture_geometry(&first_id);
+    assert!(desktop.save());
+    for original in &right_hand_records {
+        let state = app.borrow();
+        let note = state.notes().iter().find(|n| n.id == original.id).unwrap();
+        assert_eq!((note.x, note.y), (original.x, original.y));
+        assert_eq!((note.width, note.height), (original.width, original.height));
+    }
+    desktop.quit();
+
     // Deleting the last note leaves Undo delete reachable instead of a hidden process.
     let app = Rc::new(RefCell::new(Application::new(
         Vec::new(),
