@@ -28,11 +28,8 @@ fn new_notes_never_start_stacked() {
 }
 
 #[test]
-fn load_separates_identical_coordinates() {
-    let dir = std::env::temp_dir().join(format!(
-        "sticky-notes-itest-{}",
-        std::process::id()
-    ));
+fn load_preserves_manual_stacking() {
+    let dir = std::env::temp_dir().join(format!("sticky-notes-itest-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("notes.json");
@@ -61,6 +58,6 @@ fn load_separates_identical_coordinates() {
     ];
     store::save_notes(&stacked, 3, &path).unwrap();
     let (loaded, _) = store::load_notes(&path);
-    assert!(!loaded[0].rect().overlaps(&loaded[1].rect()));
+    assert_eq!(loaded, stacked);
     let _ = std::fs::remove_dir_all(&dir);
 }

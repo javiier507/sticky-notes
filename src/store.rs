@@ -75,28 +75,30 @@ fn sanitize_note(mut note: NoteRecord) -> Option<NoteRecord> {
         return None;
     }
     note.color = clamp_color(note.color);
-    if !note.width.is_finite() || note.width < 160.0 {
+    if !note.width.is_finite() || note.width < layout::MIN_SIZE {
         note.width = layout::DEFAULT_WIDTH;
     }
-    if !note.height.is_finite() || note.height < 160.0 {
+    if !note.height.is_finite() || note.height < layout::MIN_SIZE {
         note.height = layout::DEFAULT_HEIGHT;
     }
     if !note.x.is_finite() {
         note.x = layout::BOARD_PADDING;
     }
     if !note.y.is_finite() {
-        note.y = layout::TOOLBAR_HEIGHT + layout::BOARD_PADDING;
+        note.y = layout::BOARD_PADDING;
     }
+    note.x = note.x.max(0.0);
+    note.y = note.y.max(0.0);
     Some(note)
 }
 
 /// Loads notes from disk. Missing or invalid files yield an empty board.
-/// Overlapping positions are nudged apart so a restart never stacks notes.
+/// Preserve intentional overlaps and stacking order exactly as saved.
 pub fn load_notes(path: &Path) -> (Vec<NoteRecord>, u64) {
     let Ok(text) = fs::read_to_string(path) else {
         return (Vec::new(), 1);
     };
-    let Ok(mut file) = serde_json::from_str::<NotesFile>(&text) else {
+    let Ok(file) = serde_json::from_str::<NotesFile>(&text) else {
         logging::warning(&format!(
             "Could not parse notes file {}; starting empty",
             path.display()
@@ -104,29 +106,19 @@ pub fn load_notes(path: &Path) -> (Vec<NoteRecord>, u64) {
         return (Vec::new(), 1);
     };
 
-    let mut notes: Vec<NoteRecord> = file
-        .notes
-        .into_iter()
-        .filter_map(sanitize_note)
-        .collect();
+    let notes: Vec<NoteRecord> = file.notes.into_iter().filter_map(sanitize_note).collect();
 
-    let mut rects: Vec<Rect> = notes.iter().map(NoteRecord::rect).collect();
-    layout::resolve_overlaps(&mut rects);
-    for (note, rect) in notes.iter_mut().zip(rects.iter()) {
-        note.x = rect.x;
-        note.y = rect.y;
-    }
+    // A stale counter must not reuse an existing note's identity.
+    let next_id = notes
+        .iter()
+        .filter_map(|note| note.id.strip_prefix("note-")?.parse::<u64>().ok())
+        .max()
+        .unwrap_or(0)
+        .saturating_add(1)
+        .max(file.next_id)
+        .max(1);
 
-    if file.next_id == 0 {
-        file.next_id = notes
-            .iter()
-            .filter_map(|note| note.id.strip_prefix("note-")?.parse::<u64>().ok())
-            .max()
-            .unwrap_or(0)
-            + 1;
-    }
-
-    (notes, file.next_id.max(1))
+    (notes, next_id)
 }
 
 /// Atomic save: write a temporary file in the same directory, then rename.
@@ -140,9 +132,8 @@ pub fn save_notes(notes: &[NoteRecord], next_id: u64, path: &Path) -> Result<(),
         notes: notes.to_vec(),
         next_id,
     };
-    let text = serde_json::to_string_pretty(&payload).unwrap_or_else(|_| {
-        "{\"notes\":[],\"next_id\":1}\n".into()
-    });
+    let text = serde_json::to_string_pretty(&payload)
+        .unwrap_or_else(|_| "{\"notes\":[],\"next_id\":1}\n".into());
 
     let result = fs::create_dir_all(directory)
         .and_then(|()| {
@@ -180,10 +171,8 @@ mod tests {
 
     impl TempDir {
         fn new(name: &str) -> Self {
-            let path = std::env::temp_dir().join(format!(
-                "sticky-notes-test-{}-{name}",
-                std::process::id()
-            ));
+            let path = std::env::temp_dir()
+                .join(format!("sticky-notes-test-{}-{name}", std::process::id()));
             let _ = fs::remove_dir_all(&path);
             fs::create_dir_all(&path).unwrap();
             Self(path)
@@ -241,7 +230,25 @@ mod tests {
     }
 
     #[test]
-    fn stacked_save_is_separated_on_load() {
+    fn stale_next_id_does_not_reuse_an_existing_id() {
+        let dir = TempDir::new("stale-id");
+        let path = dir.notes_path();
+        let note = NoteRecord {
+            id: "note-42".into(),
+            text: "Keep me".into(),
+            color: 0,
+            x: 0.0,
+            y: 0.0,
+            width: 240.0,
+            height: 240.0,
+            z: 1,
+        };
+        save_notes(&[note], 2, &path).unwrap();
+        assert_eq!(load_notes(&path).1, 43);
+    }
+
+    #[test]
+    fn intentional_overlaps_are_preserved_on_load() {
         let dir = TempDir::new("stacked");
         let path = dir.notes_path();
         let notes = vec![
@@ -268,6 +275,6 @@ mod tests {
         ];
         save_notes(&notes, 3, &path).unwrap();
         let (loaded, _) = load_notes(&path);
-        assert!(!loaded[0].rect().overlaps(&loaded[1].rect()));
+        assert_eq!(loaded, notes);
     }
 }

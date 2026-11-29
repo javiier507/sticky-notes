@@ -14,7 +14,7 @@ slint = { version = "1.19", default-features = false, features = ["std", "compat
 slint-build = "1.19"
 
 [dev-dependencies]
-i-slint-backend-testing = "=1.19.0"
+i-slint-backend-testing = { version = "=1.19.0", features = ["renderer-software"] }
 
 # No debug info in dependencies: target/ is much smaller and
 # builds are faster. This crate's own code still debugs the same way.

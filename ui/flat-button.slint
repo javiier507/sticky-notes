@@ -1,0 +1,48 @@
+// A small, square-cornered button with keyboard and accessibility support.
+export component FlatButton inherits Rectangle {
+    in property <string> label;
+    in property <string> description: root.label;
+    in property <color> foreground: #34342B;
+    in property <length> font-size: 14px;
+    in property <color> hover-color: #00000012;
+    in property <bool> enabled: true;
+    in property <bool> quiet: false;
+    callback clicked();
+    out property <bool> hovered: touch.has-hover;
+
+    accessible-role: button;
+    accessible-label: root.description;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    forward-focus: keys;
+    background: !root.enabled ? transparent : touch.pressed ? #00000025 :
+        touch.has-hover || keys.has-focus ? root.hover-color : transparent;
+    border-width: keys.has-focus ? 1px : 0px;
+    border-color: root.foreground.with-alpha(0.5);
+
+    Text {
+        width: 100%;
+        height: 100%;
+        text: root.label;
+        color: root.foreground;
+        font-size: root.font-size;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        opacity: root.quiet && !touch.has-hover && !keys.has-focus ? 0 : 1;
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+    keys := FocusScope {
+        width: 0px; // Keyboard focus only; do not intercept the TouchArea.
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == Key.Space {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+}

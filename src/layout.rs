@@ -1,13 +1,13 @@
 //! Placement helpers so sticky notes do not stack on top of each other.
 
 /// Default size of a new sticky note, in logical pixels.
-pub const DEFAULT_WIDTH: f32 = 240.0;
-pub const DEFAULT_HEIGHT: f32 = 240.0;
+pub const DEFAULT_WIDTH: f32 = 252.0;
+pub const DEFAULT_HEIGHT: f32 = 252.0;
+pub const MIN_SIZE: f32 = 160.0;
 
 /// Board padding and cascade step used when creating notes.
 pub const BOARD_PADDING: f32 = 24.0;
 pub const CASCADE_STEP: f32 = 28.0;
-pub const TOOLBAR_HEIGHT: f32 = 64.0;
 
 /// Minimum overlap-free gap between note edges.
 const EDGE_GAP: f32 = 8.0;
@@ -31,25 +31,16 @@ impl Rect {
 
 /// Finds a free top-left position for a new note of the given size.
 ///
-/// Tries a cascade first (classic sticky-notes feel), then walks a grid so
-/// notes never land on top of existing ones when the board still has room.
-pub fn find_free_position(existing: &[Rect], width: f32, height: f32, board_width: f32) -> (f32, f32) {
-    let start_y = TOOLBAR_HEIGHT + BOARD_PADDING;
+/// Fills each row before moving down. Coordinates are local to the workspace;
+/// the toolbar must not be counted a second time here.
+pub fn find_free_position(
+    existing: &[Rect],
+    width: f32,
+    height: f32,
+    board_width: f32,
+) -> (f32, f32) {
+    let start_y = BOARD_PADDING;
     let usable_width = board_width.max(width + BOARD_PADDING * 2.0);
-
-    for index in 0..64 {
-        let x = BOARD_PADDING + (index as f32) * CASCADE_STEP;
-        let y = start_y + (index as f32) * CASCADE_STEP;
-        let candidate = Rect {
-            x,
-            y,
-            width,
-            height,
-        };
-        if x + width + BOARD_PADDING <= usable_width && !overlaps_any(&candidate, existing) {
-            return (x, y);
-        }
-    }
 
     let step_x = width + BOARD_PADDING;
     let step_y = height + BOARD_PADDING;
@@ -70,12 +61,12 @@ pub fn find_free_position(existing: &[Rect], width: f32, height: f32, board_widt
         }
     }
 
-    // Last resort: cascade from the origin even if the board is crowded.
-    let n = existing.len() as f32;
-    (
-        BOARD_PADDING + n * CASCADE_STEP,
-        start_y + n * CASCADE_STEP,
-    )
+    // The workspace scrolls, so prefer another row to an obscured note.
+    let bottom = existing
+        .iter()
+        .map(|rect| rect.y + rect.height)
+        .fold(start_y, f32::max);
+    (BOARD_PADDING, bottom + BOARD_PADDING)
 }
 
 /// Nudges notes that overlap so a corrupted or migrated save file still opens
@@ -102,22 +93,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn first_note_starts_below_toolbar() {
+    fn first_note_uses_workspace_coordinates() {
         let (x, y) = find_free_position(&[], DEFAULT_WIDTH, DEFAULT_HEIGHT, 1200.0);
         assert_eq!(x, BOARD_PADDING);
-        assert_eq!(y, TOOLBAR_HEIGHT + BOARD_PADDING);
+        assert_eq!(y, BOARD_PADDING);
     }
 
     #[test]
-    fn second_note_cascades_away_from_first() {
+    fn second_note_fills_the_first_row() {
         let first = Rect {
             x: BOARD_PADDING,
-            y: TOOLBAR_HEIGHT + BOARD_PADDING,
+            y: BOARD_PADDING,
             width: DEFAULT_WIDTH,
             height: DEFAULT_HEIGHT,
         };
         let (x, y) = find_free_position(&[first], DEFAULT_WIDTH, DEFAULT_HEIGHT, 1200.0);
-        assert!(x > first.x || y > first.y);
+        assert!(x > first.x);
+        assert_eq!(y, first.y);
         let second = Rect {
             x,
             y,
@@ -125,6 +117,23 @@ mod tests {
             height: DEFAULT_HEIGHT,
         };
         assert!(!first.overlaps(&second));
+    }
+
+    #[test]
+    fn crowded_workspace_places_notes_below_existing_content() {
+        let huge = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 1200.0,
+            height: 30_000.0,
+        };
+        let (x, y) = find_free_position(&[huge], DEFAULT_WIDTH, DEFAULT_HEIGHT, 1200.0);
+        assert!(!huge.overlaps(&Rect {
+            x,
+            y,
+            width: DEFAULT_WIDTH,
+            height: DEFAULT_HEIGHT
+        }));
     }
 
     #[test]

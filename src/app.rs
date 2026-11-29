@@ -46,21 +46,20 @@ impl From<&ViewNote> for NoteRecord {
     }
 }
 
+type SaveCallback = Box<dyn FnMut(&[NoteRecord], u64) -> bool>;
+
 pub struct Application {
     notes: Vec<ViewNote>,
     next_id: u64,
     next_z: i32,
     board_width: f32,
     dirty: bool,
-    save: Box<dyn FnMut(&[NoteRecord], u64) -> bool>,
+    deleted_note: Option<(usize, ViewNote)>,
+    save: SaveCallback,
 }
 
 impl Application {
-    pub fn new(
-        notes: Vec<NoteRecord>,
-        next_id: u64,
-        save: Box<dyn FnMut(&[NoteRecord], u64) -> bool>,
-    ) -> Self {
+    pub fn new(notes: Vec<NoteRecord>, next_id: u64, save: SaveCallback) -> Self {
         let next_z = notes.iter().map(|note| note.z).max().unwrap_or(0) + 1;
         Self {
             notes: notes.iter().map(ViewNote::from).collect(),
@@ -68,6 +67,7 @@ impl Application {
             next_z: next_z.max(1),
             board_width: 1200.0,
             dirty: false,
+            deleted_note: None,
             save,
         }
     }
@@ -120,14 +120,28 @@ impl Application {
     }
 
     pub fn delete_note(&mut self, id: &str) -> bool {
-        let before = self.notes.len();
-        self.notes.retain(|note| note.id != id);
-        if self.notes.len() != before {
+        if let Some(index) = self.notes.iter().position(|note| note.id == id) {
+            self.deleted_note = Some((index, self.notes.remove(index)));
             self.dirty = true;
             true
         } else {
             false
         }
+    }
+
+    pub fn can_undo_delete(&self) -> bool {
+        self.deleted_note.is_some()
+    }
+
+    /// Restore the last deleted note, including its text, color and geometry.
+    pub fn undo_delete(&mut self) -> Option<String> {
+        let (index, mut note) = self.deleted_note.take()?;
+        note.z = self.next_z;
+        self.next_z += 1;
+        let id = note.id.clone();
+        self.notes.insert(index.min(self.notes.len()), note);
+        self.dirty = true;
+        Some(id)
     }
 
     pub fn set_text(&mut self, id: &str, text: String) -> bool {
@@ -156,11 +170,14 @@ impl Application {
     }
 
     pub fn set_geometry(&mut self, id: &str, x: f32, y: f32, width: f32, height: f32) -> bool {
+        if ![x, y, width, height].iter().all(|value| value.is_finite()) {
+            return false;
+        }
         if let Some(note) = self.notes.iter_mut().find(|note| note.id == id) {
-            let width = width.max(160.0);
-            let height = height.max(160.0);
+            let width = width.max(layout::MIN_SIZE);
+            let height = height.max(layout::MIN_SIZE);
             let x = x.max(0.0);
-            let y = y.max(layout::TOOLBAR_HEIGHT);
+            let y = y.max(0.0);
             if note.x != x || note.y != y || note.width != width || note.height != height {
                 note.x = x;
                 note.y = y;
@@ -252,6 +269,65 @@ mod tests {
         app.create_note();
         assert!(app.persist());
         assert_eq!(saved.borrow().len(), 1);
+    }
+
+    #[test]
+    fn undo_delete_restores_content_and_geometry() {
+        let (mut app, _) = app_with_saver();
+        let id = app.create_note().id.clone();
+        app.set_text(&id, "Do not lose this".into());
+        app.set_color(&id, 4);
+        app.set_geometry(&id, 17.0, 0.0, 340.0, 410.0);
+        let original = app.notes()[0].clone();
+        assert!(app.delete_note(&id));
+        assert!(app.can_undo_delete());
+        assert!(!app.delete_note("missing"));
+        assert_eq!(app.undo_delete(), Some(id));
+        let restored = &app.notes()[0];
+        assert_eq!(restored.text, original.text);
+        assert_eq!(restored.color, original.color);
+        assert_eq!(restored.rect(), original.rect());
+        assert!(restored.z > original.z);
+        assert!(!app.can_undo_delete());
+        assert_eq!(app.undo_delete(), None);
+    }
+
+    #[test]
+    fn geometry_is_finite_and_clamped_in_workspace_coordinates() {
+        let (mut app, _) = app_with_saver();
+        let id = app.create_note().id.clone();
+        assert!(app.set_geometry(&id, -20.0, -30.0, 1.0, 2.0));
+        assert_eq!(
+            app.notes()[0].rect(),
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                width: layout::MIN_SIZE,
+                height: layout::MIN_SIZE
+            }
+        );
+        assert!(!app.set_geometry(&id, f32::NAN, 0.0, 200.0, 200.0));
+        assert!(!app.set_geometry(&id, 0.0, 0.0, f32::INFINITY, 200.0));
+        assert!(app.persist_if_dirty());
+    }
+
+    #[test]
+    fn failed_save_keeps_changes_dirty_for_retry() {
+        let calls = Rc::new(RefCell::new(0));
+        let sink = calls.clone();
+        let mut app = Application::new(
+            Vec::new(),
+            1,
+            Box::new(move |_, _| {
+                *sink.borrow_mut() += 1;
+                *sink.borrow() > 1
+            }),
+        );
+        app.create_note();
+        assert!(!app.persist_if_dirty());
+        assert!(app.persist_if_dirty());
+        assert!(app.persist_if_dirty());
+        assert_eq!(*calls.borrow(), 2);
     }
 
     #[test]
