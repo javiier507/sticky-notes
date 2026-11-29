@@ -121,6 +121,14 @@ class X11:
                          (1 << 20) | (1 << 19) if root else 0, c.byref(event))
         self.x.XFlush(self.display)
 
+    def activate(self, window):
+        self.message(window, "_NET_ACTIVE_WINDOW", [2, 0, 0])
+        wait_for(lambda: self.property(self.root, "_NET_ACTIVE_WINDOW") == [window], "window activated")
+
+    def stacked_above(self, upper, lower):
+        stacking = self.property(self.root, "_NET_CLIENT_LIST_STACKING")
+        return upper in stacking and lower in stacking and stacking.index(upper) > stacking.index(lower)
+
     def close(self, window):
         self.message(window, "WM_PROTOCOLS", [self.atom("WM_DELETE_WINDOW"), 0], root=False)
 
@@ -173,23 +181,30 @@ def main():
                     first, second = windows
                     above = x11.atom("_NET_WM_STATE_ABOVE")
                     for window in windows:
-                        wait_for(lambda: above in x11.property(window, "_NET_WM_STATE"), "always-on-top state")
                         hints = x11.property(window, "_MOTIF_WM_HINTS")
                         assert hints and hints[2] == 0, "Native decorations must be disabled"
                         _, _, width, height = x11.geometry(window)
                         assert width == height and width < x11.geometry(x11.root)[2], "Expected paper-sized windows, not a desktop host"
 
-                    # Prove the notes stay above a raised, unrelated native window.
+                    # Legacy automatic pins must not prevent another application
+                    # from covering every inactive note.
                     background = x11.x.XCreateSimpleWindow(x11.display, x11.root, 80, 100, 800, 500, 0, 0, 0x253645)
                     x11.x.XStoreName(x11.display, background, b"Sticky Notes native test underlay")
                     x11.x.XMapWindow(x11.display, background)
                     x11.x.XFlush(x11.display)
                     wait_for(lambda: background in x11.property(x11.root, "_NET_CLIENT_LIST_STACKING"), "test underlay mapped")
-                    x11.x.XRaiseWindow(x11.display, background)
-                    x11.x.XFlush(x11.display)
-                    time.sleep(0.2)
-                    stacking = x11.property(x11.root, "_NET_CLIENT_LIST_STACKING")
-                    assert all(stacking.index(w) > stacking.index(background) for w in windows)
+                    x11.activate(background)
+                    wait_for(lambda: all(x11.stacked_above(background, w) for w in windows), "another app covers inactive notes")
+                    time.sleep(0.6)
+                    assert all(above not in x11.property(w, "_NET_WM_STATE") for w in windows)
+                    assert all(x11.stacked_above(background, w) for w in windows), "autosave must not raise inactive notes"
+
+                    # Selecting a note brings it forward normally. Switching back
+                    # to the other app must hide it again, without closing it.
+                    x11.activate(first)
+                    wait_for(lambda: x11.stacked_above(first, background), "active note is in front")
+                    x11.activate(background)
+                    wait_for(lambda: all(x11.stacked_above(background, w) for w in windows), "switching away covers the notes again")
 
                     # A card move would not change the top-level X window. Test
                     # header gestures when permitted; GNOME Wayland may block XTest.
@@ -214,6 +229,10 @@ def main():
                     saved = json.loads(path.read_text())["notes"]
                     saved_first = next(n for n in saved if n["id"] == "note-1")
                     assert (round(saved_first["x"]), round(saved_first["y"])) == resized[:2]
+                    assert all(not n["pinned"] for n in saved), "legacy pins must be migrated in storage"
+                    x11.activate(background)
+                    time.sleep(0.6)
+                    assert all(x11.stacked_above(background, w) for w in windows), "geometry autosave must not re-raise notes"
 
                     # Native close keeps this note in storage and the other window alive.
                     x11.close(first)
@@ -227,11 +246,31 @@ def main():
                     process = launch()
                     restored = wait_for(lambda: x11.windows(process.pid) if len(x11.windows(process.pid)) == 2 else None, "windows restored on restart")
                     wait_for(lambda: resized in [x11.geometry(w) for w in restored], "exact native geometry restored")
+                    x11.activate(background)
+                    wait_for(lambda: all(x11.stacked_above(background, w) for w in restored), "restored notes remain normal windows")
                     for window in restored:
                         x11.close(window)
                     assert process.wait(timeout=8) == 0
-                    print("PASS: independent frameless windows, always-on-top over another app, native moves,")
-                    print("      native resize, autosave, safe per-note close, and exact restart geometry")
+
+                    # Explicit opt-in pins in the new format still work and must
+                    # affect only the selected note, including across a restart.
+                    payload = json.loads(path.read_text())
+                    assert payload["version"] == 1
+                    next(n for n in payload["notes"] if n["id"] == "note-1")["pinned"] = True
+                    path.write_text(json.dumps(payload))
+                    process = launch()
+                    opted_in = wait_for(lambda: x11.windows(process.pid) if len(x11.windows(process.pid)) == 2 else None, "explicit pin session")
+                    wait_for(lambda: resized in [x11.geometry(w) for w in opted_in], "pinned note geometry restored")
+                    pinned = next(w for w in opted_in if x11.geometry(w) == resized)
+                    normal = next(w for w in opted_in if w != pinned)
+                    wait_for(lambda: above in x11.property(pinned, "_NET_WM_STATE"), "explicit always-on-top state")
+                    x11.activate(background)
+                    wait_for(lambda: x11.stacked_above(pinned, background) and x11.stacked_above(background, normal), "only an explicitly pinned note stays above other apps")
+                    for window in opted_in:
+                        x11.close(window)
+                    assert process.wait(timeout=8) == 0
+                    print("PASS: normal focus-based stacking, legacy pin migration, explicit per-note pins,")
+                    print("      independent windows, native moves/resizes, autosave, safe close, and restart")
                 except Exception:
                     log.seek(0)
                     print(log.read(), file=sys.stderr)

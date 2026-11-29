@@ -109,6 +109,11 @@ fn independent_window_lifecycle_and_editing() {
     let first_id = app.borrow().notes()[0].id.clone();
     let first = desktop.window(&first_id).unwrap();
     assert_eq!(first.window().size(), slint::PhysicalSize::new(252, 252));
+    assert!(
+        !first.get_pinned(),
+        "new windows must not stay over other applications"
+    );
+    assert!(!app.borrow().notes()[0].pinned);
     type_text(&first, "remember the little things");
     assert_eq!(app.borrow().notes()[0].text, "remember the little things");
 
@@ -141,10 +146,15 @@ fn independent_window_lifecycle_and_editing() {
     assert_ne!(app.borrow().notes()[0].text, "remember the little things");
     shortcut(&first, "z", true);
 
+    // Pinning is explicit, per note, and reversible rather than a creation default.
+    assert!(!desktop.window(&second_id).unwrap().get_pinned());
+    first.invoke_pin_changed(true);
+    assert!(first.get_pinned());
+    assert!(app.borrow().notes()[0].pinned);
+    assert!(!desktop.window(&second_id).unwrap().get_pinned());
     first.invoke_pin_changed(false);
     assert!(!first.get_pinned());
     assert!(!app.borrow().notes()[0].pinned);
-    assert!(desktop.window(&second_id).unwrap().get_pinned());
     first.invoke_pin_changed(true);
 
     // The same color swatches remain available without a background window.
@@ -215,6 +225,8 @@ fn independent_window_lifecycle_and_editing() {
     restarted.start().unwrap();
     tick();
     assert_eq!(restarted.window_count(), records.len());
+    assert!(restarted.window(&first_id).unwrap().get_pinned());
+    assert!(!restarted.window(&second_id).unwrap().get_pinned());
     assert_eq!(
         restarted.window(&first_id).unwrap().window().size(),
         slint::PhysicalSize::new(310, 360)

@@ -69,7 +69,49 @@ fn desktop_round_trip_preserves_stacking_negative_positions_and_pin_state() {
 }
 
 #[test]
-fn legacy_board_files_open_as_pinned_desktop_notes() {
+fn legacy_automatic_pinning_is_migrated_once_without_changing_notes() {
+    let dir = std::env::temp_dir().join(format!(
+        "sticky-notes-pinning-migration-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("notes.json");
+    let legacy = NoteRecord {
+        id: "note-9".into(),
+        text: "Keep my content and position".into(),
+        color: 4,
+        pinned: true,
+        x: -800.0,
+        y: 150.0,
+        width: 330.0,
+        height: 270.0,
+        z: 7,
+    };
+    std::fs::write(
+        &path,
+        serde_json::to_string(&serde_json::json!({
+            "notes": [legacy], "next_id": 10,
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let (mut migrated, next_id) = store::load_notes(&path);
+    let mut expected = legacy;
+    expected.pinned = false;
+    assert_eq!(migrated, vec![expected]);
+    assert_eq!(next_id, 10);
+
+    store::save_notes(&migrated, next_id, &path).unwrap();
+    assert_eq!(store::load_notes(&path).0, migrated);
+    // A pin explicitly enabled after the migration must survive future launches.
+    migrated[0].pinned = true;
+    store::save_notes(&migrated, next_id, &path).unwrap();
+    assert_eq!(store::load_notes(&path).0, migrated);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn legacy_board_files_open_as_normal_desktop_windows() {
     let dir = std::env::temp_dir().join(format!("sticky-notes-legacy-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("notes.json");
@@ -77,7 +119,7 @@ fn legacy_board_files_open_as_pinned_desktop_notes() {
     let (notes, next_id) = store::load_notes(&path);
     assert_eq!(notes.len(), 1);
     assert_eq!(notes[0].text, "My existing note");
-    assert!(notes[0].pinned);
+    assert!(!notes[0].pinned);
     assert_eq!((notes[0].x, notes[0].y, notes[0].z), (24.0, 88.0, 7));
     assert_eq!(next_id, 2);
     std::fs::remove_dir_all(&dir).unwrap();

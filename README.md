@@ -9,7 +9,8 @@ Everything is stored on your machine. No account, cloud, or network access.
 ## Features
 
 - Independent, movable and resizable desktop windows
-- **Always on top** by default, switchable per note in the `···` menu
+- Normal focus-based stacking: activate a note to bring it forward; activate another app to cover it
+- Optional **Always on top**, disabled by default and explicitly enabled per note in the `···` menu
 - Native header dragging and resizing, including OS/window-manager operations
 - Six paper colors, scrolling text, right-click editing actions and text undo/redo
 - Creating or closing another note never resets the current editor's selection or undo history
@@ -26,6 +27,7 @@ Launch the app to restore your saved notes. The first launch opens one blank not
 - **`+`** creates another independent window and focuses its editor.
 - **Drag the header** to move a note; drag an edge or the dotted corner to resize.
 - **`×` / `Alt+F4`** closes just that window, **keeping its content**. Closing the last window exits the app. Launching again restores all saved notes.
+- **`···` → Always on top** explicitly pins this note over other apps. Leave it unchecked for normal window behavior.
 - **`···` → Show all notes** reopens notes closed during the current session.
 - **`···` → Delete note** removes a note. **Undo delete** restores the last deletion during the current session. Deleting the last note opens a blank one so Undo remains accessible.
 - **`···` → Save and quit** saves and closes all windows without deleting notes.
@@ -100,7 +102,7 @@ cargo build
 python3 tests/native_desktop.py
 ```
 
-It requires Python 3, libX11 and libXtst. It temporarily opens two test notes and an unrelated test window, checks frameless top-level windows and always-on-top stacking, moves/resizes through the window manager, checks autosave, closes individual windows and verifies exact geometry after restarting. Header mouse gestures are also tested when the compositor permits XTest; GNOME Wayland can block synthetic pointer input. The test uses a temporary configuration directory, closes only its own windows, and attempts to restore the original pointer and focus.
+It requires Python 3, libX11 and libXtst. It temporarily opens two test notes and an unrelated test window, verifies that activating another app covers inactive notes (even during autosave), checks legacy pin migration and explicit opt-in pins, moves/resizes through the window manager, checks autosave, closes individual windows and verifies exact geometry after restarting. Header mouse gestures are also tested when the compositor permits XTest; GNOME Wayland can block synthetic pointer input. The test uses a temporary configuration directory, closes only its own windows, and attempts to restore the original pointer and focus.
 
 ## Data location
 
@@ -110,7 +112,7 @@ It requires Python 3, libX11 and libXtst. It temporarily opens two test notes an
 | macOS | `~/Library/Application Support/sticky-notes/notes.json` |
 | Windows | `%APPDATA%\sticky-notes\notes.json` |
 
-Positions are physical desktop coordinates; note sizes are logical pixels. Intentional overlaps are preserved. Older files without a pin setting default to **Always on top**. On startup, notes outside the current display layout are brought back onto a visible screen.
+Positions are physical desktop coordinates; note sizes are logical pixels. Intentional overlaps are preserved. Older, unversioned files have their automatic pin settings cleared once on upgrade, without changing note content or geometry. Notes without a pin setting are normal windows; explicitly enabled pins in the new format survive restarts. On startup, notes outside the current display layout are brought back onto a visible screen.
 
 ## Project layout
 

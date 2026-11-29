@@ -13,12 +13,16 @@ use crate::logging;
 /// Classic sticky-note palette indices used by the UI.
 pub const COLOR_COUNT: i32 = 6;
 
+// Version 1 makes pinning an explicit opt-in. Older floating-note releases
+// saved every note as pinned by default, which must not survive this migration.
+const FILE_VERSION: u32 = 1;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NoteRecord {
     pub id: String,
     pub text: String,
     pub color: i32,
-    #[serde(default = "default_pinned")]
+    #[serde(default)]
     pub pinned: bool,
     /// Physical desktop coordinates (may be negative on secondary monitors).
     pub x: f32,
@@ -41,6 +45,8 @@ impl NoteRecord {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 struct NotesFile {
+    #[serde(default)]
+    version: u32,
     #[serde(default)]
     notes: Vec<NoteRecord>,
     #[serde(default)]
@@ -69,10 +75,6 @@ pub fn config_path() -> PathBuf {
     base.join("sticky-notes").join("notes.json")
 }
 
-fn default_pinned() -> bool {
-    true
-}
-
 fn clamp_color(color: i32) -> i32 {
     color.clamp(0, COLOR_COUNT - 1)
 }
@@ -97,8 +99,8 @@ fn sanitize_note(mut note: NoteRecord) -> Option<NoteRecord> {
     Some(note)
 }
 
-/// Loads notes from disk, including legacy board files without pin settings.
-/// Preserve intentional overlaps and stacking order exactly as saved.
+/// Loads notes from disk, migrating legacy automatic pinning to normal windows.
+/// Preserve content, positions, intentional overlaps and note stacking order.
 pub fn load_notes(path: &Path) -> (Vec<NoteRecord>, u64) {
     let Ok(text) = fs::read_to_string(path) else {
         return (Vec::new(), 1);
@@ -111,7 +113,17 @@ pub fn load_notes(path: &Path) -> (Vec<NoteRecord>, u64) {
         return (Vec::new(), 1);
     };
 
-    let notes: Vec<NoteRecord> = file.notes.into_iter().filter_map(sanitize_note).collect();
+    let notes: Vec<NoteRecord> = file
+        .notes
+        .into_iter()
+        .map(|mut note| {
+            if file.version < FILE_VERSION {
+                note.pinned = false;
+            }
+            note
+        })
+        .filter_map(sanitize_note)
+        .collect();
 
     // A stale counter must not reuse an existing note's identity.
     let next_id = notes
@@ -134,6 +146,7 @@ pub fn save_notes(notes: &[NoteRecord], next_id: u64, path: &Path) -> Result<(),
         .map_or(0, |d| d.as_nanos());
     let temporary = directory.join(format!(".notes-{}-{nonce}.tmp", std::process::id()));
     let payload = NotesFile {
+        version: FILE_VERSION,
         notes: notes.to_vec(),
         next_id,
     };

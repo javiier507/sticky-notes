@@ -166,7 +166,7 @@ impl Application {
             id,
             text: String::new(),
             color,
-            pinned: true,
+            pinned: false,
             x,
             y,
             width: layout::DEFAULT_WIDTH,
