@@ -19,6 +19,34 @@ icon = [
 category = "public.app-category.productivity"
 short_description = "Offline sticky notes desktop app"
 
+# RPM package built by `cargo generate-rpm --target x86_64-unknown-linux-gnu`
+# after `cargo portable`. With --target, "target/release/" resolves to the
+# target directory. Icons stay in assets/icons; the package installs them
+# into the hicolor theme. There is no udev rule: the app does not open devices.
+[package.metadata.generate-rpm]
+assets = [
+    { source = "target/release/sticky-notes", dest = "/usr/bin/sticky-notes", mode = "755" },
+    { source = "packaging/linux/sticky-notes.desktop", dest = "/usr/share/applications/sticky-notes.desktop", mode = "644" },
+    { source = "assets/icons/sticky-notes.svg", dest = "/usr/share/icons/hicolor/scalable/apps/sticky-notes.svg", mode = "644" },
+    { source = "assets/icons/png/sticky-notes-16.png", dest = "/usr/share/icons/hicolor/16x16/apps/sticky-notes.png", mode = "644" },
+    { source = "assets/icons/png/sticky-notes-24.png", dest = "/usr/share/icons/hicolor/24x24/apps/sticky-notes.png", mode = "644" },
+    { source = "assets/icons/png/sticky-notes-32.png", dest = "/usr/share/icons/hicolor/32x32/apps/sticky-notes.png", mode = "644" },
+    { source = "assets/icons/png/sticky-notes-48.png", dest = "/usr/share/icons/hicolor/48x48/apps/sticky-notes.png", mode = "644" },
+    { source = "assets/icons/png/sticky-notes-64.png", dest = "/usr/share/icons/hicolor/64x64/apps/sticky-notes.png", mode = "644" },
+    { source = "assets/icons/png/sticky-notes-128.png", dest = "/usr/share/icons/hicolor/128x128/apps/sticky-notes.png", mode = "644" },
+    { source = "assets/icons/png/sticky-notes-256.png", dest = "/usr/share/icons/hicolor/256x256/apps/sticky-notes.png", mode = "644" },
+    { source = "assets/icons/png/sticky-notes-512.png", dest = "/usr/share/icons/hicolor/512x512/apps/sticky-notes.png", mode = "644" },
+    { source = "LICENSE", dest = "/usr/share/licenses/sticky-notes/LICENSE", mode = "644", doc = true },
+]
+post_install_script = """
+gtk-update-icon-cache -q /usr/share/icons/hicolor || :
+update-desktop-database -q /usr/share/applications || :
+"""
+post_uninstall_script = """
+gtk-update-icon-cache -q /usr/share/icons/hicolor || :
+update-desktop-database -q /usr/share/applications || :
+"""
+
 [dependencies]
 png = { version = "0.18", default-features = false }
 serde = { version = "1.0", features = ["derive"] }

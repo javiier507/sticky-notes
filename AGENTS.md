@@ -14,7 +14,7 @@ English is the official language of this repository. Everything in it must be wr
 
 ### Git
 
-- Prefer Conventional Commits. Apply the [`conventional-commits`](./.agents/skills/conventional-commits/SKILL.md) skill when writing commit messages.
+- Prefer Conventional Commits. Apply the [`conventional-commits`](./.agents/skills/conventional-commits/SKILL.md) skill when writing commit messages. Commitlint validates the message in the `commit-msg` hook and rejects malformed messages.
 - Create pull requests when the developer asks for them.
 
 ## Skills
