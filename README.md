@@ -51,6 +51,7 @@ The options menu scrolls when the note is too small to display every action. Hea
 - Rust 1.95 or newer (`rustc --version`), as required by Slint 1.19
 - A graphical desktop session
 - On Linux, X11 or XWayland is recommended for reliable positioning and always-on-top
+- Git hooks need [Node.js](https://nodejs.org/) 24 or newer and pnpm 12. The pnpm version is `packageManager` in `package.json`. With Corepack: `corepack enable`. The hooks run Commitlint on the commit message and `cargo fmt` on staged Rust files.
 
 ### Linux: Wayland and XWayland
 
@@ -88,7 +89,7 @@ The icon lives in `assets/icons/`. Running windows show it in the taskbar and ti
 | --- | --- | --- |
 | Linux | `cargo build --release`, then `packaging/linux/install.sh` (per user, into `~/.local`) or `sudo packaging/linux/install.sh /usr/local`. Remove with `--uninstall [PREFIX]`. | `sticky-notes.desktop` and hicolor icons (SVG + PNG, 16–512 px) |
 | Windows | `cargo build --release`. The icon is embedded in `sticky-notes.exe`. | `sticky-notes.ico` (16–256 px), via `winresource` |
-| macOS | `cargo install cargo-bundle`, then `cargo bundle --release` creates `Sticky Notes.app`. | `sticky-notes.icns` (16–1024 px) |
+| macOS | `cargo build --release`, then `packaging/macos/bundle-app.sh` creates `Sticky Notes.app`. `cargo bundle --release` does the same from `package.metadata.bundle`. | `sticky-notes.icns` (16–1024 px) |
 
 On GNOME and other Wayland sessions, the dock and window icon come only from the installed `sticky-notes.desktop`, whose name matches the app id, so `cargo build` alone does not change them. Rerun `packaging/linux/install.sh` after rebuilding: the launcher starts the installed copy in `~/.local/bin`, not `target/release`. Embedding the Windows icon needs the Windows SDK's `rc.exe` (MSVC) or `windres` (GNU toolchain, e.g. mingw-w64 binutils when cross-compiling from Linux). A cross build without `windres` still succeeds, with a warning and no embedded icon.
 
@@ -146,7 +147,36 @@ Positions are physical desktop coordinates; note sizes are logical pixels. Inten
 | `src/icon.rs` | Embedded window icon |
 | `assets/icons/` | App icon source (SVG) and generated PNG, ICO and ICNS files |
 | `packaging/linux/` | Desktop entry and installer |
+| `packaging/macos/` | `Sticky Notes.app` bundle script and Info.plist |
 | `scripts/generate_icons.py` | Regenerates every icon from the SVG |
+
+## Commits
+
+Messages follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/). Commitlint rejects a malformed message in the `commit-msg` hook. `pnpm commit` opens the Commitizen prompts after the changes are staged. `feat` bumps the minor version, `fix` bumps the patch version, and a breaking change bumps the major version. `docs`, `test`, `ci`, `build`, and `chore` do not produce a release.
+
+## Release builds
+
+[release-please](https://github.com/googleapis/release-please) opens a release pull request from those commits on `main`. Merging it updates `Cargo.toml`, `Cargo.lock`, and `CHANGELOG.md`, tags the version, and creates the GitHub Release. `bootstrap-sha` in `release-please-config.json` is the commit on `main` before this tooling. On the first run, release-please ignores older commits, so the features already in `0.1.0` stay at `0.1.0`. After the first release pull request merges, that key is unused and can be removed.
+
+The [Build](./.github/workflows/build.yml) workflow runs on demand: Actions → Build → Run workflow, or `gh workflow run build.yml`. It attaches the artifacts to that run. When release-please creates a release, the [Release](./.github/workflows/release.yml) workflow calls the same build and that build uploads the artifacts to the GitHub Release. A release created with the default `GITHUB_TOKEN` does not start another workflow, which is why the upload is part of this call. To attach a rebuild to an existing release, run Build and set the `tag_name` input. Pull requests and pushes to `main` still run `cargo test` in [CI](./.github/workflows/ci.yml).
+
+- `sticky-notes-windows-x86_64`: `sticky-notes.exe`. The Windows runner embeds `assets/icons/sticky-notes.ico` through `winresource`.
+- `sticky-notes-linux-x86_64-rpm`: an RPM for Fedora and RHEL-like distributions. It installs the binary in `/usr/bin`, the desktop entry, and the hicolor icons.
+- `sticky-notes-linux-x86_64-tar`: the portable Linux binary (glibc 2.31 or newer), `LICENSE`, and `share/` with the desktop entry and hicolor icons. Copy `share/` to `/usr/share` to register the launcher icon. At run time the binary still needs the distro's Fontconfig, X11/XCB, and xkbcommon libraries.
+- `sticky-notes-<version>-macos-<arch>`: a zip of `Sticky Notes.app`. The GitHub-hosted macOS runner is Apple Silicon, so the archive name ends in `macos-aarch64`. `packaging/macos/bundle-app.sh` reads the version from `Cargo.toml` and substitutes the `__VERSION__` placeholder in `packaging/macos/Info.plist`. The desktop entry has no version. The RPM version comes from `Cargo.toml` as well. None of those files store their own copy of the version, so release-please has no `extra-files` for them.
+
+`cargo portable` is an alias in `.cargo/config.toml`. A `cargo build --release` binary requires a glibc at least as new as the one on the build machine; the alias builds against glibc 2.31 (Ubuntu 20.04, Debian 11, Fedora 32, and later). The result is `target/x86_64-unknown-linux-gnu/release/sticky-notes`. Once:
+
+```bash
+cargo install --locked cargo-zigbuild
+python3 -m pip install --user ziglang    # or the zig package from your distribution
+```
+
+The RPM is built locally after `cargo portable`, with `cargo install --locked cargo-generate-rpm` once:
+
+```bash
+cargo generate-rpm --target x86_64-unknown-linux-gnu   # target/x86_64-unknown-linux-gnu/generate-rpm/
+```
 
 ## License
 

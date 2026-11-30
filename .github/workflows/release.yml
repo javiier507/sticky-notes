@@ -1,0 +1,50 @@
+name: Release
+
+# Pushes to main keep the release-please pull request up to date. Merging that
+# pull request is itself a push, and that run creates the tag and the GitHub
+# Release. The default branch of this repository is main.
+#
+# A release or tag created with the repository GITHUB_TOKEN does not start
+# other workflows. This workflow calls Build in the same run and passes the new
+# tag, and Build uploads the artifacts to that release. A personal access token
+# or a GitHub App token is only needed if a different workflow must run from
+# the release event itself, or if the release pull request's checks must start
+# without the "Approve workflows" prompt GitHub shows for pull requests opened
+# by GITHUB_TOKEN.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+    steps:
+      - uses: googleapis/release-please-action@v5
+        id: release
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+  build:
+    needs: release
+    # Compare with the string 'true'. The output is unset when nothing was
+    # released, and a non-empty string would be truthy.
+    if: needs.release.outputs.release_created == 'true'
+    permissions:
+      actions: read
+      contents: write
+    uses: ./.github/workflows/build.yml
+    with:
+      tag_name: ${{ needs.release.outputs.tag_name }}

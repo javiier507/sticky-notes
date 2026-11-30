@@ -1,0 +1,208 @@
+name: Build
+
+# Actions → Build → Run workflow, or the Release workflow when release-please
+# creates a GitHub Release. The packages (Windows exe, Linux RPM and tarball,
+# macOS app) are always attached to the run. Leave the tag empty for a manual
+# run. Set it to also upload the same files to that existing release (Release
+# passes the tag it just created).
+#
+# Pull requests and pushes to main still run Linux tests in ci.yml. This
+# workflow matches move-mouse: it runs on demand and when a release is created.
+on:
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: Existing release tag to upload artifacts to. Empty keeps them on this run only.
+        required: false
+        type: string
+  workflow_call:
+    inputs:
+      tag_name:
+        description: Release tag that should receive the artifacts.
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    name: Windows (.exe)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # Build on a Dev Drive (ReFS): Rust builds on the NTFS system drive are
+      # much slower. The repository is copied to DEV_DRIVE_WORKSPACE.
+      - uses: samypr100/setup-dev-drive@v4
+        with:
+          drive-size: 10GB
+          workspace-copy: true
+          env-mapping: |
+            CARGO_HOME,{{ DEV_DRIVE }}/.cargo
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ${{ env.DEV_DRIVE_WORKSPACE }}
+
+      - name: Build
+        working-directory: ${{ env.DEV_DRIVE_WORKSPACE }}
+        run: cargo build --release --locked
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sticky-notes-windows-x86_64
+          path: ${{ env.DEV_DRIVE_WORKSPACE }}/target/release/sticky-notes.exe
+          if-no-files-found: error
+
+  test:
+    name: Tests (Linux)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libfontconfig1-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libssl-dev
+
+      - name: Test
+        run: cargo test --locked
+
+  linux:
+    name: Linux (.rpm, .tar.gz)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libfontconfig1-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libssl-dev
+
+      # Zig and cargo-zigbuild back the `cargo portable` alias (glibc 2.31).
+      # cargo-zigbuild finds zig through the ziglang Python package.
+      - name: Install zig
+        run: python3 -m pip install --user --break-system-packages ziglang==0.14.1
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild,cargo-generate-rpm
+
+      - name: Build portable binary
+        run: cargo portable --locked
+
+      - name: Read version
+        id: version
+        run: echo "version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')" >> "$GITHUB_OUTPUT"
+
+      - name: Package tarball
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          name="sticky-notes-${VERSION}-linux-x86_64"
+          root="dist/${name}"
+          mkdir -p "${root}/share/applications" "${root}/share/icons/hicolor/scalable/apps"
+          cp target/x86_64-unknown-linux-gnu/release/sticky-notes LICENSE "${root}/"
+          cp packaging/linux/sticky-notes.desktop "${root}/share/applications/"
+          cp assets/icons/sticky-notes.svg "${root}/share/icons/hicolor/scalable/apps/sticky-notes.svg"
+          for size in 16 24 32 48 64 128 256 512; do
+            mkdir -p "${root}/share/icons/hicolor/${size}x${size}/apps"
+            cp "assets/icons/png/sticky-notes-${size}.png" \
+              "${root}/share/icons/hicolor/${size}x${size}/apps/sticky-notes.png"
+          done
+          tar -C dist -czf "dist/${name}.tar.gz" "${name}"
+
+      - name: Package RPM
+        run: cargo generate-rpm --target x86_64-unknown-linux-gnu
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sticky-notes-linux-x86_64-tar
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sticky-notes-linux-x86_64-rpm
+          path: target/x86_64-unknown-linux-gnu/generate-rpm/*.rpm
+          if-no-files-found: error
+
+  macos:
+    name: macOS (.app)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Bundle and zip the .app
+        id: bundle
+        run: |
+          set -eu
+          packaging/macos/bundle-app.sh
+          version=$(awk -F '"' '/^version = / { print $2; exit }' Cargo.toml)
+          case "$(uname -m)" in
+            arm64) arch_name=aarch64 ;;
+            x86_64) arch_name=x86_64 ;;
+            *) arch_name=$(uname -m) ;;
+          esac
+          name="sticky-notes-${version}-macos-${arch_name}"
+          mkdir -p dist
+          # ditto keeps the bundle layout Finder expects.
+          ditto -c -k --keepParent "target/release/Sticky Notes.app" "dist/${name}.zip"
+          echo "name=${name}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.bundle.outputs.name }}
+          path: dist/*.zip
+          if-no-files-found: error
+
+  upload-release:
+    name: Upload to GitHub release
+    needs: [windows, linux, macos, test]
+    # `always()` so the result checks run after a failed build. The job still
+    # does nothing unless every package and the tests succeeded and a tag was given.
+    if: ${{ always() && inputs.tag_name && needs.windows.result == 'success' && needs.linux.result == 'success' && needs.macos.result == 'success' && needs.test.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+
+      - name: Upload artifacts to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG_NAME: ${{ inputs.tag_name }}
+        run: |
+          set -eu
+          mapfile -d '' files < <(find artifacts -type f -print0)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "Build produced no files to upload." >&2
+            exit 1
+          fi
+          gh release upload "$TAG_NAME" "${files[@]}" --clobber
