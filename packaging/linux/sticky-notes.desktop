@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Sticky Notes
+GenericName=Sticky Notes
+Comment=Offline desktop sticky notes
+Exec=sticky-notes
+Icon=sticky-notes
+Terminal=false
+Categories=Utility;
+Keywords=notes;sticky;memo;post-it;
+StartupNotify=true
+StartupWMClass=sticky-notes

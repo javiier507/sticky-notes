@@ -80,6 +80,24 @@ cargo build --release
 ./target/release/sticky-notes
 ```
 
+## Install and app icon
+
+The icon lives in `assets/icons/`. Running windows show it in the taskbar and title bar on Windows and X11. Launchers, docks and Wayland sessions read it from each platform's install format:
+
+| Platform | How to install | Icon source |
+| --- | --- | --- |
+| Linux | `cargo build --release`, then `packaging/linux/install.sh` (per user, into `~/.local`) or `sudo packaging/linux/install.sh /usr/local`. Remove with `--uninstall [PREFIX]`. | `sticky-notes.desktop` and hicolor icons (SVG + PNG, 16–512 px) |
+| Windows | `cargo build --release`. The icon is embedded in `sticky-notes.exe`. | `sticky-notes.ico` (16–256 px), via `winresource` |
+| macOS | `cargo install cargo-bundle`, then `cargo bundle --release` creates `Sticky Notes.app`. | `sticky-notes.icns` (16–1024 px) |
+
+On GNOME and other Wayland sessions, the dock and window icon come only from the installed `sticky-notes.desktop`, whose name matches the app id, so `cargo build` alone does not change them. Rerun `packaging/linux/install.sh` after rebuilding: the launcher starts the installed copy in `~/.local/bin`, not `target/release`. Embedding the Windows icon needs the Windows SDK's `rc.exe` (MSVC) or `windres` (GNU toolchain, e.g. mingw-w64 binutils when cross-compiling from Linux). A cross build without `windres` still succeeds, with a warning and no embedded icon.
+
+`assets/icons/sticky-notes.svg` is the source. After editing it, regenerate the PNG, ICO and ICNS files (requires ImageMagick 7 with librsvg):
+
+```bash
+python3 scripts/generate_icons.py
+```
+
 ## Tests
 
 ```bash
@@ -125,6 +143,10 @@ Positions are physical desktop coordinates; note sizes are logical pixels. Inten
 | `src/app.rs` | Shared note state |
 | `src/layout.rs` | Multi-monitor placement and recovery |
 | `src/store.rs` | Atomic local JSON persistence |
+| `src/icon.rs` | Embedded window icon |
+| `assets/icons/` | App icon source (SVG) and generated PNG, ICO and ICNS files |
+| `packaging/linux/` | Desktop entry and installer |
+| `scripts/generate_icons.py` | Regenerates every icon from the SVG |
 
 ## License
 

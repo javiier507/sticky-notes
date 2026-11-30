@@ -10,7 +10,7 @@ use slint::{ComponentHandle, Timer, TimerMode};
 
 use crate::app::Application;
 use crate::layout::Rect;
-use crate::{logging, native};
+use crate::{icon, logging, native};
 
 slint::include_modules!();
 
@@ -95,6 +95,7 @@ impl Desktop {
             return Ok(());
         };
         let window = NoteWindow::new()?;
+        window.set_app_icon(icon::app_icon());
         window.set_text(note.text.as_str().into());
         window.set_color_index(note.color);
         window.set_pinned(note.pinned);

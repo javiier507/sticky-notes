@@ -4,6 +4,10 @@ import { NoteCard } from "ui/note-card.slint";
 // transparent full-screen host, parent window, or shared desktop-sized surface.
 export component NoteWindow inherits Window {
     title: "Sticky Notes";
+    // Taskbar/title icon on Windows and X11, decoded in src/icon.rs. Wayland
+    // resolves the icon from the installed sticky-notes.desktop entry; macOS
+    // uses the app bundle's .icns.
+    icon: root.app-icon;
     preferred-width: 252px;
     preferred-height: 252px;
     min-width: 160px;
@@ -21,6 +25,7 @@ export component NoteWindow inherits Window {
     in property <bool> controls-active: false;
     in property <bool> can-undo-delete: false;
     in property <string> save-error: "";
+    in property <image> app-icon;
 
     callback create-requested();
     callback close-requested();

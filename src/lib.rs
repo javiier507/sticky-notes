@@ -1,6 +1,7 @@
 //! Offline sticky notes desktop application.
 
 pub mod app;
+mod icon;
 pub mod layout;
 pub mod logging;
 mod native;
