@@ -26,24 +26,47 @@ fn key(window: &NoteWindow, text: impl Into<slint::SharedString>) {
         .dispatch_event(WindowEvent::KeyReleased { text });
     tick();
 }
+fn press(window: &NoteWindow, key: slint::SharedString) {
+    window
+        .window()
+        .dispatch_event(WindowEvent::KeyPressed { text: key });
+}
+fn release(window: &NoteWindow, key: slint::SharedString) {
+    window
+        .window()
+        .dispatch_event(WindowEvent::KeyReleased { text: key });
+}
 fn shortcut(window: &NoteWindow, letter: impl Into<slint::SharedString>, shift: bool) {
-    window.window().dispatch_event(WindowEvent::KeyPressed {
-        text: Key::Control.into(),
-    });
+    press_modified(window, letter, true, shift, false, false);
+}
+fn press_modified(
+    window: &NoteWindow,
+    letter: impl Into<slint::SharedString>,
+    control: bool,
+    shift: bool,
+    alt: bool,
+    meta: bool,
+) {
+    let mut held: Vec<slint::SharedString> = Vec::new();
+    if control {
+        held.push(Key::Control.into());
+    }
+    if meta {
+        held.push(Key::Meta.into());
+    }
+    if alt {
+        held.push(Key::Alt.into());
+    }
     if shift {
-        window.window().dispatch_event(WindowEvent::KeyPressed {
-            text: Key::Shift.into(),
-        });
+        held.push(Key::Shift.into());
+    }
+    for modifier in &held {
+        press(window, modifier.clone());
     }
     key(window, letter);
-    if shift {
-        window.window().dispatch_event(WindowEvent::KeyReleased {
-            text: Key::Shift.into(),
-        });
+    for modifier in held.iter().rev() {
+        release(window, modifier.clone());
     }
-    window.window().dispatch_event(WindowEvent::KeyReleased {
-        text: Key::Control.into(),
-    });
     tick();
 }
 fn type_text(window: &NoteWindow, text: &str) {
@@ -207,6 +230,59 @@ fn independent_window_lifecycle_and_editing() {
     shortcut(&first, Key::Home, false);
     assert!((editor.absolute_position().y - top).abs() < 1.0);
 
+    // Text size follows the focused note only. Unmodified + − = 0 still type.
+    assert_eq!(first.get_font_size(), 15);
+    assert_eq!(desktop.window(&second_id).unwrap().get_font_size(), 15);
+    let text_before = first.get_text().to_string();
+    let height_before = editor.size().height;
+    type_text(&first, "+-=0");
+    let edited = first.get_text().to_string();
+    assert_eq!(edited.chars().count(), text_before.chars().count() + 4);
+    shortcut(&first, "=", false);
+    shortcut(&first, "+", true);
+    assert_eq!(first.get_text().as_str(), edited.as_str());
+    assert_eq!(first.get_font_size(), 19);
+    assert_eq!(
+        app.borrow()
+            .notes()
+            .iter()
+            .find(|note| note.id == first_id)
+            .unwrap()
+            .font_size,
+        19
+    );
+    assert_eq!(desktop.window(&second_id).unwrap().get_font_size(), 15);
+    shortcut(&first, "-", false);
+    assert_eq!(first.get_font_size(), 17);
+    shortcut(&first, "0", false);
+    assert_eq!(first.get_font_size(), 15);
+    // Meta is Super/Windows here. Command on macOS is delivered as control.
+    let before_meta = first.get_text().to_string();
+    press_modified(&first, "=", false, false, false, true);
+    assert_eq!(first.get_font_size(), 15);
+    assert_eq!(
+        first.get_text().chars().count(),
+        before_meta.chars().count() + 1
+    );
+    let before_alt = first.get_text().to_string();
+    press_modified(&first, "=", true, false, true, false);
+    assert_eq!(first.get_font_size(), 15);
+    assert_eq!(first.get_text().as_str(), before_alt.as_str());
+    for _ in 0..40 {
+        shortcut(&first, "=", false);
+    }
+    assert_eq!(first.get_font_size(), 48);
+    assert!(editor.size().height > height_before);
+    for _ in 0..40 {
+        shortcut(&first, "-", false);
+    }
+    assert_eq!(first.get_font_size(), 10);
+    shortcut(&first, "0", false);
+    assert_eq!(first.get_font_size(), 15);
+    shortcut(&first, "=", false);
+    shortcut(&first, "=", false);
+    assert_eq!(first.get_font_size(), 19);
+
     // Closing the final window exits without deleting anything. A new session
     // reopens each note at its own saved position and size.
     assert!(desktop.save());
@@ -227,6 +303,8 @@ fn independent_window_lifecycle_and_editing() {
     assert_eq!(restarted.window_count(), records.len());
     assert!(restarted.window(&first_id).unwrap().get_pinned());
     assert!(!restarted.window(&second_id).unwrap().get_pinned());
+    assert_eq!(restarted.window(&first_id).unwrap().get_font_size(), 19);
+    assert_eq!(restarted.window(&second_id).unwrap().get_font_size(), 15);
     assert_eq!(
         restarted.window(&first_id).unwrap().window().size(),
         slint::PhysicalSize::new(310, 360)
