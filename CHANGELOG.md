@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/javiier507/sticky-notes/compare/sticky-notes-v0.1.0...sticky-notes-v0.2.0) (2026-12-05)
+
+
+### Features
+
+* keyboard shortcuts to change text size ([#5](https://github.com/javiier507/sticky-notes/issues/5)) ([5850cab](https://github.com/javiier507/sticky-notes/commit/5850cabba842b63b5f572f4ad303a8d9a811a753))
+
 ## [0.1.0](https://github.com/javiier507/sticky-notes/compare/sticky-notes-v0.1.0...sticky-notes-v0.1.0) (2026-12-01)
 
 
