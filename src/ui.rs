@@ -98,6 +98,7 @@ impl Desktop {
         window.set_app_icon(icon::app_icon());
         window.set_text(note.text.as_str().into());
         window.set_color_index(note.color);
+        window.set_font_size(note.font_size);
         window.set_pinned(note.pinned);
         window.set_pin_supported(self.position_supported);
         window.set_can_undo_delete(self.app.borrow().can_undo_delete());
@@ -259,6 +260,28 @@ impl Desktop {
                     window.set_color_index(color);
                 }
                 desktop.schedule_save();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        let note_id = id.to_owned();
+        window.on_adjust_font_size(move |direction| {
+            if let Some(desktop) = weak.upgrade() {
+                // 1 grows, -1 shrinks, and any other value restores the default.
+                let adjustment = match direction {
+                    1 => crate::store::FontSizeAdjustment::Increase,
+                    -1 => crate::store::FontSizeAdjustment::Decrease,
+                    _ => crate::store::FontSizeAdjustment::Reset,
+                };
+                let updated = desktop
+                    .app
+                    .borrow_mut()
+                    .adjust_font_size(&note_id, adjustment);
+                if let Some(size) = updated
+                    && let Some(window) = desktop.window(&note_id)
+                {
+                    window.set_font_size(size);
+                    desktop.schedule_save();
+                }
             }
         });
         let weak = Rc::downgrade(self);

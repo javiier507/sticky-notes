@@ -20,6 +20,9 @@ export component NoteWindow inherits Window {
 
     in-out property <string> text <=> paper.text;
     in property <int> color-index: 0;
+    // Keep in sync with store::DEFAULT_FONT_SIZE. Rust sets the saved size
+    // before the window is shown.
+    in-out property <int> font-size: 15;
     in property <bool> pinned: false;
     in property <bool> pin-supported: true;
     in property <bool> controls-active: false;
@@ -35,6 +38,7 @@ export component NoteWindow inherits Window {
     callback quit-requested();
     callback text-changed(string);
     callback color-changed(int);
+    callback adjust-font-size(int);
     callback pin-changed(bool);
     callback activated();
     callback resize-started() -> bool;
@@ -56,12 +60,31 @@ export component NoteWindow inherits Window {
                 root.quit-requested();
                 return accept;
             }
+            // Same modifier as the shortcuts above. On macOS the winit backend
+            // reports Command as control, so these are Cmd shortcuts there.
+            // Numpad +/−/0 arrive as the same characters. Plain + − = 0 are
+            // rejected here and still insert into the editor.
+            if event.modifiers.control && !event.modifiers.alt {
+                if event.text == "+" || event.text == "=" {
+                    root.adjust-font-size(1);
+                    return accept;
+                }
+                if event.text == "-" {
+                    root.adjust-font-size(-1);
+                    return accept;
+                }
+                if event.text == "0" {
+                    root.adjust-font-size(0);
+                    return accept;
+                }
+            }
             return reject;
         }
         paper := NoteCard {
             width: 100%;
             height: 100%;
             color-index: root.color-index;
+            font-size: root.font-size;
             active: root.controls-active;
             pinned: root.pinned;
             pin-supported: root.pin-supported;

@@ -5,6 +5,7 @@ import { FlatButton } from "flat-button.slint";
 export component NoteCard inherits Rectangle {
     in-out property <string> text <=> editor.text;
     in property <int> color-index: 0;
+    in property <int> font-size: 15;
     in property <bool> active: false;
     in property <bool> pinned: false;
     in property <bool> pin-supported: true;
@@ -120,7 +121,7 @@ export component NoteCard inherits Rectangle {
                 width: scroll.width;
                 height: max(scroll.height, self.preferred-height);
                 color: Theme.ink;
-                font-size: 15px;
+                font-size: root.font-size * 1px;
                 wrap: word-wrap;
                 single-line: false;
                 page-height: scroll.height;
@@ -132,10 +133,12 @@ export component NoteCard inherits Rectangle {
                 }
                 edited => { root.text-changed(self.text); }
                 cursor-position-changed(pos) => {
+                    // One line of clearance. At the default 15px size this is
+                    // the previous fixed 22px margin.
                     if pos.y + scroll.content-y < 0px {
                         scroll.content-y = min(0px, -pos.y);
-                    } else if pos.y + scroll.content-y > scroll.height - 22px {
-                        scroll.content-y = min(0px, scroll.height - pos.y - 22px);
+                    } else if pos.y + scroll.content-y > scroll.height - (root.font-size * 1px + 7px) {
+                        scroll.content-y = min(0px, scroll.height - pos.y - root.font-size * 1px - 7px);
                     }
                 }
             }

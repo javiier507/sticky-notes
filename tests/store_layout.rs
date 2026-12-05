@@ -45,6 +45,7 @@ fn desktop_round_trip_preserves_stacking_negative_positions_and_pin_state() {
             text: "one".into(),
             color: 0,
             pinned: true,
+            font_size: 21,
             x: -800.0,
             y: 100.0,
             width: 240.0,
@@ -56,6 +57,7 @@ fn desktop_round_trip_preserves_stacking_negative_positions_and_pin_state() {
             text: "two".into(),
             color: 1,
             pinned: false,
+            font_size: store::DEFAULT_FONT_SIZE,
             x: -800.0,
             y: 100.0,
             width: 240.0,
@@ -81,6 +83,7 @@ fn legacy_automatic_pinning_is_migrated_once_without_changing_notes() {
         text: "Keep my content and position".into(),
         color: 4,
         pinned: true,
+        font_size: store::DEFAULT_FONT_SIZE,
         x: -800.0,
         y: 150.0,
         width: 330.0,
@@ -120,6 +123,7 @@ fn legacy_board_files_open_as_normal_desktop_windows() {
     assert_eq!(notes.len(), 1);
     assert_eq!(notes[0].text, "My existing note");
     assert!(!notes[0].pinned);
+    assert_eq!(notes[0].font_size, store::DEFAULT_FONT_SIZE);
     assert_eq!((notes[0].x, notes[0].y, notes[0].z), (24.0, 88.0, 7));
     assert_eq!(next_id, 2);
     std::fs::remove_dir_all(&dir).unwrap();

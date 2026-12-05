@@ -10,6 +10,7 @@ pub struct ViewNote {
     pub text: String,
     pub color: i32,
     pub pinned: bool,
+    pub font_size: i32,
     pub x: f32,
     pub y: f32,
     pub width: f32,
@@ -24,6 +25,7 @@ impl From<&NoteRecord> for ViewNote {
             text: note.text.clone(),
             color: note.color,
             pinned: note.pinned,
+            font_size: note.font_size,
             x: note.x,
             y: note.y,
             width: note.width,
@@ -40,6 +42,7 @@ impl From<&ViewNote> for NoteRecord {
             text: note.text.clone(),
             color: note.color,
             pinned: note.pinned,
+            font_size: note.font_size,
             x: note.x,
             y: note.y,
             width: note.width,
@@ -167,6 +170,7 @@ impl Application {
             text: String::new(),
             color,
             pinned: false,
+            font_size: store::DEFAULT_FONT_SIZE,
             x,
             y,
             width: layout::DEFAULT_WIDTH,
@@ -225,6 +229,30 @@ impl Application {
         } else {
             false
         }
+    }
+
+    pub fn set_font_size(&mut self, id: &str, font_size: i32) -> bool {
+        let font_size = store::clamp_font_size(font_size);
+        if let Some(note) = self.notes.iter_mut().find(|note| note.id == id) {
+            if note.font_size != font_size {
+                note.font_size = font_size;
+                self.dirty = true;
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Steps this note's text size. `None` when the note does not exist.
+    pub fn adjust_font_size(
+        &mut self,
+        id: &str,
+        adjustment: store::FontSizeAdjustment,
+    ) -> Option<i32> {
+        let current = self.notes.iter().find(|note| note.id == id)?.font_size;
+        let next = store::next_font_size(current, adjustment);
+        self.set_font_size(id, next).then_some(next)
     }
 
     pub fn set_pinned(&mut self, id: &str, pinned: bool) -> bool {
@@ -511,5 +539,70 @@ mod tests {
         app.delete_note(&id);
         assert!(app.persist_if_dirty());
         assert!(saved.borrow().is_empty());
+    }
+
+    #[test]
+    fn font_size_is_per_note_clamped_and_saved() {
+        let (mut app, saved) = app_with_saver();
+        let first = app.create_note().id.clone();
+        let second = app.create_note().id.clone();
+        assert_eq!(app.notes()[0].font_size, store::DEFAULT_FONT_SIZE);
+        assert_eq!(
+            app.notes()
+                .iter()
+                .find(|note| note.id == second)
+                .unwrap()
+                .font_size,
+            store::DEFAULT_FONT_SIZE
+        );
+        assert_eq!(
+            app.adjust_font_size(&first, store::FontSizeAdjustment::Increase),
+            Some(store::DEFAULT_FONT_SIZE + store::FONT_SIZE_STEP)
+        );
+        assert_eq!(
+            app.notes()
+                .iter()
+                .find(|note| note.id == second)
+                .unwrap()
+                .font_size,
+            store::DEFAULT_FONT_SIZE
+        );
+        assert_eq!(
+            app.adjust_font_size("missing", store::FontSizeAdjustment::Increase),
+            None
+        );
+        for _ in 0..100 {
+            app.adjust_font_size(&first, store::FontSizeAdjustment::Increase);
+        }
+        assert_eq!(app.notes()[0].font_size, store::MAX_FONT_SIZE);
+        assert_eq!(
+            app.adjust_font_size(&first, store::FontSizeAdjustment::Increase),
+            Some(store::MAX_FONT_SIZE)
+        );
+        for _ in 0..100 {
+            app.adjust_font_size(&first, store::FontSizeAdjustment::Decrease);
+        }
+        assert_eq!(app.notes()[0].font_size, store::MIN_FONT_SIZE);
+        assert_eq!(
+            app.adjust_font_size(&first, store::FontSizeAdjustment::Reset),
+            Some(store::DEFAULT_FONT_SIZE)
+        );
+        assert!(app.set_font_size(&first, 1_000));
+        assert_eq!(app.notes()[0].font_size, store::MAX_FONT_SIZE);
+        assert!(!app.set_font_size("missing", 20));
+        assert!(app.persist_if_dirty());
+        assert_eq!(saved.borrow()[0].font_size, store::MAX_FONT_SIZE);
+        assert_eq!(saved.borrow()[1].font_size, store::DEFAULT_FONT_SIZE);
+    }
+
+    #[test]
+    fn undo_delete_restores_font_size() {
+        let (mut app, _) = app_with_saver();
+        let id = app.create_note().id.clone();
+        app.adjust_font_size(&id, store::FontSizeAdjustment::Increase);
+        let size = app.notes()[0].font_size;
+        assert!(app.delete_note(&id));
+        assert_eq!(app.undo_delete(), Some(id));
+        assert_eq!(app.notes()[0].font_size, size);
     }
 }

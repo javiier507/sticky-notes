@@ -13,6 +13,44 @@ use crate::logging;
 /// Classic sticky-note palette indices used by the UI.
 pub const COLOR_COUNT: i32 = 6;
 
+/// Editor text size in logical pixels. This is the size the paper editor used
+/// before text size could be changed, so older notes open unchanged.
+pub const DEFAULT_FONT_SIZE: i32 = 15;
+pub const MIN_FONT_SIZE: i32 = 10;
+pub const MAX_FONT_SIZE: i32 = 48;
+/// Each shortcut moves by this many pixels, then the result is clamped.
+pub const FONT_SIZE_STEP: i32 = 2;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FontSizeAdjustment {
+    Increase,
+    Decrease,
+    Reset,
+}
+
+fn default_font_size() -> i32 {
+    DEFAULT_FONT_SIZE
+}
+
+/// A non-positive size means the field was missing or corrupt and should use
+/// the original editor size. Other values are clamped into the editable range.
+pub fn clamp_font_size(size: i32) -> i32 {
+    if size <= 0 {
+        DEFAULT_FONT_SIZE
+    } else {
+        size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE)
+    }
+}
+
+pub fn next_font_size(current: i32, adjustment: FontSizeAdjustment) -> i32 {
+    let current = clamp_font_size(current);
+    match adjustment {
+        FontSizeAdjustment::Increase => clamp_font_size(current.saturating_add(FONT_SIZE_STEP)),
+        FontSizeAdjustment::Decrease => clamp_font_size(current.saturating_sub(FONT_SIZE_STEP)),
+        FontSizeAdjustment::Reset => DEFAULT_FONT_SIZE,
+    }
+}
+
 // Version 1 makes pinning an explicit opt-in. Older floating-note releases
 // saved every note as pinned by default, which must not survive this migration.
 const FILE_VERSION: u32 = 1;
@@ -24,6 +62,10 @@ pub struct NoteRecord {
     pub color: i32,
     #[serde(default)]
     pub pinned: bool,
+    /// Logical pixels. Files written before this field existed omit it and
+    /// open at [`DEFAULT_FONT_SIZE`].
+    #[serde(default = "default_font_size")]
+    pub font_size: i32,
     /// Physical desktop coordinates (may be negative on secondary monitors).
     pub x: f32,
     pub y: f32,
@@ -84,6 +126,7 @@ fn sanitize_note(mut note: NoteRecord) -> Option<NoteRecord> {
         return None;
     }
     note.color = clamp_color(note.color);
+    note.font_size = clamp_font_size(note.font_size);
     if !note.width.is_finite() || note.width < layout::MIN_SIZE {
         note.width = layout::DEFAULT_WIDTH;
     }
@@ -225,6 +268,7 @@ mod tests {
                 text: "Buy milk".into(),
                 color: 2,
                 pinned: true,
+                font_size: 19,
                 x: 40.0,
                 y: 100.0,
                 width: 240.0,
@@ -236,6 +280,7 @@ mod tests {
                 text: "Call Ana".into(),
                 color: 4,
                 pinned: false,
+                font_size: DEFAULT_FONT_SIZE,
                 x: 320.0,
                 y: 140.0,
                 width: 240.0,
@@ -258,6 +303,7 @@ mod tests {
             text: "Keep me".into(),
             color: 0,
             pinned: true,
+            font_size: DEFAULT_FONT_SIZE,
             x: 0.0,
             y: 0.0,
             width: 240.0,
@@ -278,6 +324,7 @@ mod tests {
                 text: "A".into(),
                 color: 0,
                 pinned: true,
+                font_size: 32,
                 x: 40.0,
                 y: 90.0,
                 width: 240.0,
@@ -289,6 +336,7 @@ mod tests {
                 text: "B".into(),
                 color: 1,
                 pinned: true,
+                font_size: 10,
                 x: 40.0,
                 y: 90.0,
                 width: 240.0,
@@ -299,5 +347,61 @@ mod tests {
         save_notes(&notes, 3, &path).unwrap();
         let (loaded, _) = load_notes(&path);
         assert_eq!(loaded, notes);
+    }
+
+    #[test]
+    fn font_size_steps_stay_inside_the_limits() {
+        use FontSizeAdjustment::{Decrease, Increase, Reset};
+
+        assert_eq!(
+            next_font_size(DEFAULT_FONT_SIZE, Increase),
+            DEFAULT_FONT_SIZE + FONT_SIZE_STEP
+        );
+        assert_eq!(
+            next_font_size(DEFAULT_FONT_SIZE, Decrease),
+            DEFAULT_FONT_SIZE - FONT_SIZE_STEP
+        );
+        assert_eq!(next_font_size(99, Reset), DEFAULT_FONT_SIZE);
+        assert_eq!(next_font_size(MAX_FONT_SIZE, Increase), MAX_FONT_SIZE);
+        assert_eq!(next_font_size(MAX_FONT_SIZE - 1, Increase), MAX_FONT_SIZE);
+        assert_eq!(next_font_size(MIN_FONT_SIZE, Decrease), MIN_FONT_SIZE);
+        assert_eq!(next_font_size(MIN_FONT_SIZE + 1, Decrease), MIN_FONT_SIZE);
+        // A missing or corrupt size is treated as the default before stepping.
+        assert_eq!(
+            next_font_size(0, Increase),
+            DEFAULT_FONT_SIZE + FONT_SIZE_STEP
+        );
+        assert_eq!(next_font_size(-5, Reset), DEFAULT_FONT_SIZE);
+        assert_eq!(clamp_font_size(0), DEFAULT_FONT_SIZE);
+        assert_eq!(clamp_font_size(3), MIN_FONT_SIZE);
+        assert_eq!(clamp_font_size(1_000), MAX_FONT_SIZE);
+        assert_eq!(clamp_font_size(DEFAULT_FONT_SIZE), DEFAULT_FONT_SIZE);
+    }
+
+    #[test]
+    fn legacy_files_and_out_of_range_sizes_are_normalized() {
+        let dir = TempDir::new("font-size");
+        let path = dir.notes_path();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            r#"{"notes":[
+                {"id":"note-1","text":"old","color":1,"x":1,"y":2,"width":240,"height":240,"z":1},
+                {"id":"note-2","text":"huge","color":1,"font_size":400,"x":1,"y":2,"width":240,"height":240,"z":2},
+                {"id":"note-3","text":"tiny","color":1,"font_size":4,"x":1,"y":2,"width":240,"height":240,"z":3},
+                {"id":"note-4","text":"blank","color":1,"font_size":0,"x":1,"y":2,"width":240,"height":240,"z":4}
+            ],"next_id":5}"#,
+        )
+        .unwrap();
+        let (notes, _) = load_notes(&path);
+        assert_eq!(
+            notes.iter().map(|note| note.font_size).collect::<Vec<_>>(),
+            vec![
+                DEFAULT_FONT_SIZE,
+                MAX_FONT_SIZE,
+                MIN_FONT_SIZE,
+                DEFAULT_FONT_SIZE
+            ]
+        );
     }
 }

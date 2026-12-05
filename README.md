@@ -14,7 +14,7 @@ Everything is stored on your machine. No account, cloud, or network access.
 - Native header dragging and resizing, including OS/window-manager operations
 - Six paper colors, scrolling text, right-click editing actions and text undo/redo
 - Creating or closing another note never resets the current editor's selection or undo history
-- Autosave of text, color, pin setting, desktop position, size and note stacking order
+- Autosave of text, text size, color, pin setting, desktop position, size and note stacking order
 - Support for negative monitor coordinates and DPI-scaled displays
 - Recovery of unreachable notes after a monitor is disconnected or its resolution changes
 - Visible save errors; failed saves prevent closing or hiding the only copy of a note
@@ -44,7 +44,12 @@ The options menu scrolls when the note is too small to display every action. Hea
 | `Alt+F4` | Close this window, keeping its content |
 | `Ctrl+Z` / `Ctrl+Shift+Z` | Undo / redo text editing |
 | `Ctrl+A`, `Ctrl+C`, `Ctrl+X`, `Ctrl+V` | Select all, copy, cut, paste |
+| `Ctrl++` / `Ctrl+=` | Increase this note's text size |
+| `Ctrl+-` | Decrease this note's text size |
+| `Ctrl+0` | Reset this note's text size |
 | `Tab` / `Shift+Tab` | Move between controls |
+
+Text size is saved with that note and does not change the others. Steps are 2px, clamped between 10px and 48px, and reset returns to 15px. The modifier is the same one as the other shortcuts: Ctrl on Windows and Linux, and Command on macOS. Numpad `+`, `-`, and `0` do the same when the system reports those characters. `+`, `-`, `=`, and `0` typed without the modifier still go into the note.
 
 ## Requirements
 
