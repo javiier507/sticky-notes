@@ -1,12 +1,15 @@
 name: Build
 
 # Actions → Build → Run workflow, or the Release workflow when release-please
-# creates a GitHub Release. The packages (Windows exe, Linux RPM and tarball,
-# macOS app) are always attached to the run. Leave the tag empty for a manual
-# run. Set it to also upload the same files to that existing release (Release
-# passes the tag it just created).
+# creates a GitHub Release. The packages (Windows exe, Linux tarball, RPM, and
+# Debian package, macOS app) are always attached to the run. Leave the tag
+# empty for a manual run. Set it to also upload the same files to that existing
+# release (Release passes the tag it just created), plus SHA256SUMS.
 #
-# Pull requests and pushes to main still run Linux tests in ci.yml. This
+# Flatpak is not built for sticky-notes. The Linux packages are the portable
+# tarball, the Fedora RPM, and an Ubuntu .deb packed from that same binary.
+#
+# Pull requests and pushes to main still run Linux checks in ci.yml. This
 # workflow matches move-mouse: it runs on demand and when a release is created.
 on:
   workflow_dispatch:
@@ -33,6 +36,7 @@ jobs:
   windows:
     name: Windows (.exe)
     runs-on: windows-latest
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
 
@@ -64,6 +68,7 @@ jobs:
   test:
     name: Tests (Linux)
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
 
@@ -82,8 +87,9 @@ jobs:
         run: cargo test --locked
 
   linux:
-    name: Linux (.rpm, .tar.gz)
+    name: Linux (.rpm, .deb, .tar.gz)
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
 
@@ -94,7 +100,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libfontconfig1-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libssl-dev
+          sudo apt-get install -y pkg-config libfontconfig1-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libssl-dev dpkg-dev
 
       # Zig and cargo-zigbuild back the `cargo portable` alias (glibc 2.31).
       # cargo-zigbuild finds zig through the ziglang Python package.
@@ -132,6 +138,10 @@ jobs:
       - name: Package RPM
         run: cargo generate-rpm --target x86_64-unknown-linux-gnu
 
+      # Packs the portable binary from the step above. Does not rebuild.
+      - name: Package Debian archive
+        run: packaging/linux/package-deb.sh
+
       - uses: actions/upload-artifact@v7
         with:
           name: sticky-notes-linux-x86_64-tar
@@ -144,9 +154,16 @@ jobs:
           path: target/x86_64-unknown-linux-gnu/generate-rpm/*.rpm
           if-no-files-found: error
 
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sticky-notes-linux-x86_64-deb
+          path: dist/*.deb
+          if-no-files-found: error
+
   macos:
     name: macOS (.app)
     runs-on: macos-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
 
@@ -186,7 +203,8 @@ jobs:
     # `always()` so the result checks run after a failed build. The job still
     # does nothing unless every package and the tests succeeded and a tag was given.
     if: ${{ always() && inputs.tag_name && needs.windows.result == 'success' && needs.linux.result == 'success' && needs.macos.result == 'success' && needs.test.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       actions: read
       contents: write
@@ -202,9 +220,30 @@ jobs:
           TAG_NAME: ${{ inputs.tag_name }}
         run: |
           set -eu
-          mapfile -d '' files < <(find artifacts -type f -print0)
-          if [ "${#files[@]}" -eq 0 ]; then
+          stage=$(mktemp -d)
+          while IFS= read -r -d '' file; do
+            base=$(basename "$file")
+            if [ -e "$stage/$base" ]; then
+              echo "Two artifacts share the name ${base}." >&2
+              exit 1
+            fi
+            cp "$file" "$stage/$base"
+          done < <(find artifacts -type f -print0)
+          if [ -e "$stage/SHA256SUMS" ]; then
+            echo "An artifact is already named SHA256SUMS." >&2
+            exit 1
+          fi
+          names=()
+          while IFS= read -r name; do
+            names+=("$name")
+          done < <(find "$stage" -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort)
+          if [ "${#names[@]}" -eq 0 ]; then
             echo "Build produced no files to upload." >&2
             exit 1
           fi
-          gh release upload "$TAG_NAME" "${files[@]}" --clobber
+          (
+            cd "$stage"
+            sha256sum -- "${names[@]}" > SHA256SUMS
+            cat SHA256SUMS
+            gh release upload "$TAG_NAME" "${names[@]}" SHA256SUMS --clobber
+          )

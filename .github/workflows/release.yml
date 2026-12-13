@@ -27,7 +27,8 @@ concurrency:
 
 jobs:
   release:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     outputs:
       release_created: ${{ steps.release.outputs.release_created }}
       tag_name: ${{ steps.release.outputs.tag_name }}
@@ -41,6 +42,8 @@ jobs:
     needs: release
     # Compare with the string 'true'. The output is unset when nothing was
     # released, and a non-empty string would be truthy.
+    # A job that calls a reusable workflow cannot set timeout-minutes.
+    # Each job in build.yml sets its own.
     if: needs.release.outputs.release_created == 'true'
     permissions:
       actions: read

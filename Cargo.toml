@@ -5,7 +5,10 @@ edition = "2024"
 description = "Offline sticky notes desktop app"
 license = "MIT"
 
-# macOS app bundle (and Linux .deb) built with `cargo bundle --release`.
+# macOS app bundle metadata for `cargo bundle --release`.
+# The Ubuntu .deb is packed by packaging/linux/package-deb.sh from the
+# portable glibc binary. cargo-bundle is not used for that package, because
+# it would relink against the build machine's libc.
 [package.metadata.bundle]
 name = "Sticky Notes"
 identifier = "io.github.javiier507.sticky-notes"
