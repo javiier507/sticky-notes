@@ -92,7 +92,7 @@ The icon lives in `assets/icons/`. Running windows show it in the taskbar and ti
 
 | Platform | How to install | Icon source |
 | --- | --- | --- |
-| Linux | `cargo build --release`, then `packaging/linux/install.sh` (per user, into `~/.local`) or `sudo packaging/linux/install.sh /usr/local`. Remove with `--uninstall [PREFIX]`. | `sticky-notes.desktop` and hicolor icons (SVG + PNG, 16–512 px) |
+| Linux | `cargo build --release`, then `packaging/linux/install.sh` (per user, into `~/.local`) or `sudo packaging/linux/install.sh /usr/local`. Remove with `--uninstall [PREFIX]`. GitHub Releases also publish an Ubuntu `.deb`, a Fedora `.rpm`, and a portable `.tar.gz`. | `sticky-notes.desktop` and hicolor icons (SVG + PNG, 16–512 px) |
 | Windows | `cargo build --release`. The icon is embedded in `sticky-notes.exe`. | `sticky-notes.ico` (16–256 px), via `winresource` |
 | macOS | `cargo build --release`, then `packaging/macos/bundle-app.sh` creates `Sticky Notes.app`. `cargo bundle --release` does the same from `package.metadata.bundle`. | `sticky-notes.icns` (16–1024 px) |
 
@@ -151,24 +151,26 @@ Positions are physical desktop coordinates; note sizes are logical pixels. Inten
 | `src/store.rs` | Atomic local JSON persistence |
 | `src/icon.rs` | Embedded window icon |
 | `assets/icons/` | App icon source (SVG) and generated PNG, ICO and ICNS files |
-| `packaging/linux/` | Desktop entry and installer |
+| `packaging/linux/` | Desktop entry, installer, and Debian package script |
 | `packaging/macos/` | `Sticky Notes.app` bundle script and Info.plist |
 | `scripts/generate_icons.py` | Regenerates every icon from the SVG |
 
 ## Commits
 
-Messages follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/). Commitlint rejects a malformed message in the `commit-msg` hook. `pnpm commit` opens the Commitizen prompts after the changes are staged. `feat` bumps the minor version, `fix` bumps the patch version, and a breaking change bumps the major version. `docs`, `test`, `ci`, `build`, and `chore` do not produce a release.
+Messages follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/). Commitlint rejects a malformed message in the `commit-msg` hook. `pnpm commit` opens the Commitizen prompts after the changes are staged. While the version is still `0.x.x`, `feat` and `fix` bump the patch version and a breaking change bumps the minor version (`bump-minor-pre-major` and `bump-patch-for-minor-pre-major` in `release-please-config.json`), so a release stays below `1.0.0`. `docs`, `test`, `ci`, `build`, and `chore` do not produce a release.
 
 ## Release builds
 
 [release-please](https://github.com/googleapis/release-please) opens a release pull request from those commits on `main`. Merging it updates `Cargo.toml`, `Cargo.lock`, and `CHANGELOG.md`, tags the version, and creates the GitHub Release. `bootstrap-sha` in `release-please-config.json` is the commit on `main` before this tooling. On the first run, release-please ignores older commits, so the features already in `0.1.0` stay at `0.1.0`. After the first release pull request merges, that key is unused and can be removed.
 
-The [Build](./.github/workflows/build.yml) workflow runs on demand: Actions → Build → Run workflow, or `gh workflow run build.yml`. It attaches the artifacts to that run. When release-please creates a release, the [Release](./.github/workflows/release.yml) workflow calls the same build and that build uploads the artifacts to the GitHub Release. A release created with the default `GITHUB_TOKEN` does not start another workflow, which is why the upload is part of this call. To attach a rebuild to an existing release, run Build and set the `tag_name` input. Pull requests and pushes to `main` still run `cargo test` in [CI](./.github/workflows/ci.yml).
+The [Build](./.github/workflows/build.yml) workflow runs on demand: Actions → Build → Run workflow, or `gh workflow run build.yml`. It attaches the artifacts to that run. When release-please creates a release, the [Release](./.github/workflows/release.yml) workflow calls the same build and that build uploads the artifacts to the GitHub Release, plus a `SHA256SUMS` file of those artifacts. A release created with the default `GITHUB_TOKEN` does not start another workflow, which is why the upload is part of this call. To attach a rebuild to an existing release, run Build and set the `tag_name` input. Pull requests and pushes to `main` run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test --locked` in [CI](./.github/workflows/ci.yml).
 
 - `sticky-notes-windows-x86_64`: `sticky-notes.exe`. The Windows runner embeds `assets/icons/sticky-notes.ico` through `winresource`.
 - `sticky-notes-linux-x86_64-rpm`: an RPM for Fedora and RHEL-like distributions. It installs the binary in `/usr/bin`, the desktop entry, and the hicolor icons.
+- `sticky-notes-linux-x86_64-deb`: an Ubuntu `.deb` built from the same portable binary as the tarball. It installs that binary in `/usr/bin`, the desktop entry, and the hicolor icons. `packaging/linux/package-deb.sh` only packs the binary; it does not compile, so the package keeps the glibc 2.31 linkage.
 - `sticky-notes-linux-x86_64-tar`: the portable Linux binary (glibc 2.31 or newer), `LICENSE`, and `share/` with the desktop entry and hicolor icons. Copy `share/` to `/usr/share` to register the launcher icon. At run time the binary still needs the distro's Fontconfig, X11/XCB, and xkbcommon libraries.
-- `sticky-notes-<version>-macos-<arch>`: a zip of `Sticky Notes.app`. The GitHub-hosted macOS runner is Apple Silicon, so the archive name ends in `macos-aarch64`. `packaging/macos/bundle-app.sh` reads the version from `Cargo.toml` and substitutes the `__VERSION__` placeholder in `packaging/macos/Info.plist`. The desktop entry has no version. The RPM version comes from `Cargo.toml` as well. None of those files store their own copy of the version, so release-please has no `extra-files` for them.
+- `sticky-notes-<version>-macos-<arch>`: a zip of `Sticky Notes.app`. The GitHub-hosted macOS runner is Apple Silicon, so the archive name ends in `macos-aarch64`. `packaging/macos/bundle-app.sh` reads the version from `Cargo.toml` and substitutes the `__VERSION__` placeholder in `packaging/macos/Info.plist`. The desktop entry has no version. The RPM and Debian versions come from `Cargo.toml` as well. None of those files store their own copy of the version, so release-please has no `extra-files` for them.
+- `SHA256SUMS`: SHA-256 checksums of every file attached to that GitHub Release. Check a download with `sha256sum -c SHA256SUMS`.
 
 `cargo portable` is an alias in `.cargo/config.toml`. A `cargo build --release` binary requires a glibc at least as new as the one on the build machine; the alias builds against glibc 2.31 (Ubuntu 20.04, Debian 11, Fedora 32, and later). The result is `target/x86_64-unknown-linux-gnu/release/sticky-notes`. Once:
 
@@ -181,6 +183,12 @@ The RPM is built locally after `cargo portable`, with `cargo install --locked ca
 
 ```bash
 cargo generate-rpm --target x86_64-unknown-linux-gnu   # target/x86_64-unknown-linux-gnu/generate-rpm/
+```
+
+The Debian package uses that same binary. `dpkg-dev` provides `dpkg-shlibdeps`, which records the shared libraries the portable binary actually needs:
+
+```bash
+packaging/linux/package-deb.sh   # dist/sticky-notes_<version>_amd64.deb
 ```
 
 ## License

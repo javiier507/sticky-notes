@@ -3,7 +3,9 @@
   "bootstrap-sha": "10a1eda47c0dc93cf096dea10a5e05de8f597527",
   "packages": {
     ".": {
-      "release-type": "rust"
+      "release-type": "rust",
+      "bump-minor-pre-major": true,
+      "bump-patch-for-minor-pre-major": true
     }
   }
 }
