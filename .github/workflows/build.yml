@@ -2,9 +2,12 @@ name: Build
 
 # Actions → Build → Run workflow, or the Release workflow when release-please
 # creates a GitHub Release. The packages (Windows exe, Linux tarball, RPM, and
-# Debian package, macOS app) are always attached to the run. Leave the tag
-# empty for a manual run. Set it to also upload the same files to that existing
-# release (Release passes the tag it just created), plus SHA256SUMS.
+# Debian package, macOS app) are always attached to the run. Manual runs (empty
+# tag) keep those workflow artifacts for 7 days. Release runs keep the temporary
+# copies for 1 day, since the permanent files are attached to the GitHub
+# Release. Leave the tag empty for a manual run. Set it to also upload the same
+# files to that existing release (Release passes the tag it just created), plus
+# SHA256SUMS.
 #
 # Flatpak is not built for sticky-notes. The Linux packages are the portable
 # tarball, the Fedora RPM, and an Ubuntu .deb packed from that same binary.
@@ -64,6 +67,7 @@ jobs:
           name: sticky-notes-windows-x86_64
           path: ${{ env.DEV_DRIVE_WORKSPACE }}/target/release/sticky-notes.exe
           if-no-files-found: error
+          retention-days: ${{ inputs.tag_name != '' && 1 || 7 }}
 
   test:
     name: Tests (Linux)
@@ -147,18 +151,21 @@ jobs:
           name: sticky-notes-linux-x86_64-tar
           path: dist/*.tar.gz
           if-no-files-found: error
+          retention-days: ${{ inputs.tag_name != '' && 1 || 7 }}
 
       - uses: actions/upload-artifact@v7
         with:
           name: sticky-notes-linux-x86_64-rpm
           path: target/x86_64-unknown-linux-gnu/generate-rpm/*.rpm
           if-no-files-found: error
+          retention-days: ${{ inputs.tag_name != '' && 1 || 7 }}
 
       - uses: actions/upload-artifact@v7
         with:
           name: sticky-notes-linux-x86_64-deb
           path: dist/*.deb
           if-no-files-found: error
+          retention-days: ${{ inputs.tag_name != '' && 1 || 7 }}
 
   macos:
     name: macOS (.app)
@@ -196,6 +203,7 @@ jobs:
           name: ${{ steps.bundle.outputs.name }}
           path: dist/*.zip
           if-no-files-found: error
+          retention-days: ${{ inputs.tag_name != '' && 1 || 7 }}
 
   upload-release:
     name: Upload to GitHub release
