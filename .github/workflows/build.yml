@@ -7,7 +7,8 @@ name: Build
 # copies for 1 day, since the permanent files are attached to the GitHub
 # Release. Leave the tag empty for a manual run. Set it to also upload the same
 # files to that existing release (Release passes the tag it just created), plus
-# SHA256SUMS.
+# SHA256SUMS of those five packages. The upload rejects any other file and
+# requires exactly those five, so the release has six assets.
 #
 # Flatpak is not built for sticky-notes. The Linux packages are the portable
 # tarball, the Fedora RPM, and an Ubuntu .deb packed from that same binary.
@@ -149,7 +150,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: sticky-notes-linux-x86_64-tar
-          path: dist/*.tar.gz
+          path: dist/sticky-notes-${{ steps.version.outputs.version }}-linux-x86_64.tar.gz
           if-no-files-found: error
           retention-days: ${{ inputs.tag_name != '' && 1 || 7 }}
 
@@ -163,7 +164,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: sticky-notes-linux-x86_64-deb
-          path: dist/*.deb
+          path: dist/sticky-notes_${{ steps.version.outputs.version }}_amd64.deb
           if-no-files-found: error
           retention-days: ${{ inputs.tag_name != '' && 1 || 7 }}
 
@@ -201,7 +202,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.bundle.outputs.name }}
-          path: dist/*.zip
+          path: dist/${{ steps.bundle.outputs.name }}.zip
           if-no-files-found: error
           retention-days: ${{ inputs.tag_name != '' && 1 || 7 }}
 
@@ -229,14 +230,27 @@ jobs:
         run: |
           set -eu
           stage=$(mktemp -d)
+          unexpected=()
           while IFS= read -r -d '' file; do
             base=$(basename "$file")
+            case "$base" in
+              *.exe|*.tar.gz|*.rpm|*.deb|*.zip) ;;
+              *)
+                unexpected+=("$file")
+                continue
+                ;;
+            esac
             if [ -e "$stage/$base" ]; then
               echo "Two artifacts share the name ${base}." >&2
               exit 1
             fi
             cp "$file" "$stage/$base"
           done < <(find artifacts -type f -print0)
+          if [ "${#unexpected[@]}" -ne 0 ]; then
+            echo "Refusing to upload unexpected files. Only .exe, .tar.gz, .rpm, .deb, and .zip are allowed:" >&2
+            printf '  %s\n' "${unexpected[@]}" >&2
+            exit 1
+          fi
           if [ -e "$stage/SHA256SUMS" ]; then
             echo "An artifact is already named SHA256SUMS." >&2
             exit 1
@@ -245,8 +259,11 @@ jobs:
           while IFS= read -r name; do
             names+=("$name")
           done < <(find "$stage" -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort)
-          if [ "${#names[@]}" -eq 0 ]; then
-            echo "Build produced no files to upload." >&2
+          if [ "${#names[@]}" -ne 5 ]; then
+            echo "Expected exactly 5 release packages, found ${#names[@]}." >&2
+            if [ "${#names[@]}" -gt 0 ]; then
+              printf '  %s\n' "${names[@]}" >&2
+            fi
             exit 1
           fi
           (
