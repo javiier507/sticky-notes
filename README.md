@@ -22,6 +22,10 @@ Sticky Notes is available under the [MIT License](./LICENSE).
 - Visible save errors; failed saves prevent closing or hiding the only copy of a note
 - Existing JSON files from the older board-based app remain compatible
 
+![Four sticky notes in yellow, pink, blue and green. The active blue note shows its header controls.](docs/screenshots/notes.png)
+
+![The options menu of an orange note: paper colors, Always on top, Show all notes, Undo delete, Delete note, and Save and quit.](docs/screenshots/options-menu.png)
+
 ### Usage
 
 Launch the app to restore your saved notes. The first launch opens one blank note.
