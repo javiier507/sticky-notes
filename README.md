@@ -1,12 +1,10 @@
 # Sticky Notes
 
-Sticky Notes is an offline desktop sticky notes app built with Rust and [Slint](https://slint.dev/).
+Sticky Notes is an offline desktop app built with Rust and [Slint](https://slint.dev/) for sticky notes that float over your desktop.
 
-Its look is classic paper inspired by the early Windows 10 app: soft pastel shading, square corners, and a slim header. **Every note is its own frameless desktop window**, floating over your wallpaper and other applications. There is no board, background window, or full-screen overlay to intercept clicks between notes.
+Its look is classic paper inspired by the early Windows 10 app: soft pastel shading, square corners, and a slim header. **Every note is its own frameless desktop window**, floating over your wallpaper and other applications. There is no board, background window, or full-screen overlay to intercept clicks between notes. Everything is stored on your machine: no account, cloud, or network access.
 
-Everything is stored on your machine. No account, cloud, or network access.
-
-[GitHub Releases](https://github.com/javiier507/sticky-notes/releases) publish a Windows executable, a macOS app, an Ubuntu `.deb`, a Fedora `.rpm`, and a portable Linux `.tar.gz`, with a `SHA256SUMS` file to check them (`sha256sum -c SHA256SUMS`).
+[GitHub Releases](https://github.com/javiier507/sticky-notes/releases) include `sticky-notes.exe` for Windows, a macOS app for Apple Silicon, a Fedora `.rpm`, and a portable Linux `.tar.gz`. Releases after 0.2.0 also include an Ubuntu `.deb` and a `SHA256SUMS` file to check the downloads with `sha256sum -c SHA256SUMS`.
 
 Sticky Notes is available under the [MIT License](./LICENSE).
 
@@ -29,11 +27,11 @@ Sticky Notes is available under the [MIT License](./LICENSE).
 Launch the app to restore your saved notes. The first launch opens one blank note.
 
 - **`+`** creates another independent window and focuses its editor.
-- **Drag the header** to move a note; drag an edge or the dotted corner to resize.
+- **Drag the header** to move a note; drag the dotted bottom-right corner to resize.
 - **`×` / `Alt+F4`** closes just that window, **keeping its content**. Closing the last window exits the app. Launching again restores all saved notes.
 - **`···` → Always on top** explicitly pins this note over other apps. Leave it unchecked for normal window behavior.
 - **`···` → Show all notes** reopens notes closed during the current session.
-- **`···` → Delete note** removes a note. **Undo delete** restores the last deletion during the current session. Deleting the last note opens a blank one so Undo remains accessible.
+- **`···` → Delete note** removes a note. **Undo delete** restores the last deletion during the current session. Deleting the last open note reopens the most recent saved note, or a blank one if none are left, so Undo delete remains accessible.
 - **`···` → Save and quit** saves and closes all windows without deleting notes.
 
 The options menu scrolls when the note is too small to display every action. Header controls appear when the note is active or its header is hovered.
@@ -46,7 +44,7 @@ The options menu scrolls when the note is too small to display every action. Hea
 | `Ctrl+Shift+T` | Restore the last deleted note |
 | `Ctrl+Q` | Save and quit all notes |
 | `Alt+F4` | Close this window, keeping its content |
-| `Ctrl+Z` / `Ctrl+Shift+Z` | Undo / redo text editing |
+| `Ctrl+Z` / `Ctrl+Shift+Z` (`Ctrl+Y` on Windows) | Undo / redo text editing |
 | `Ctrl+A`, `Ctrl+C`, `Ctrl+X`, `Ctrl+V` | Select all, copy, cut, paste |
 | `Ctrl++` / `Ctrl+=` | Increase this note's text size |
 | `Ctrl+-` | Decrease this note's text size |
@@ -59,7 +57,7 @@ Text size is saved with that note and does not change the others. Steps are 2px,
 
 Wayland intentionally does not expose portable absolute window placement or always-on-top requests. On Linux, the app therefore **automatically uses X11/XWayland when `DISPLAY` is available**, including GNOME Wayland sessions. Windows remain independently movable, pinned and restorable through XWayland.
 
-If X11 is unavailable, native Wayland still opens independent note windows, but the compositor decides their placement and **Always on top** is disabled. Last known desktop coordinates are not replaced with Wayland's unavailable position information.
+If X11 is unavailable, native Wayland still opens independent note windows, but the compositor decides their placement and **Always on top** is unavailable. Last known desktop coordinates are not replaced with Wayland's unavailable position information.
 
 To select a window system explicitly, set `STICKY_NOTES_WINDOW_SYSTEM` to `x11` or `wayland` (default: `auto`):
 
@@ -77,17 +75,20 @@ As with other desktop apps, window-manager rules can override stacking requests.
 | macOS | `~/Library/Application Support/sticky-notes/notes.json` |
 | Windows | `%APPDATA%\sticky-notes\notes.json` |
 
-Intentional overlaps between notes are preserved. Notes outside the current display layout are brought back onto a visible screen once the monitor layout and DPI scales are known. Older, unversioned files have their automatic pin settings cleared once on upgrade, without changing note content or geometry.
+Intentional overlaps between notes are preserved. Notes outside the current display layout are brought back onto a visible screen once the monitor layout and DPI scales are known. Files from releases before the explicit **Always on top** option have their automatic pin settings cleared once on upgrade, without changing note content or geometry.
 
 ## Development
 
 ### Prerequisites
 
 - **Rust:** [Rust 1.95 or newer](https://rustup.rs/), as required by Slint 1.19.
-- **Linux:** A C compiler, `pkg-config`, and the Fontconfig, XCB and xkbcommon development headers. On Fedora, run `sudo dnf install gcc pkgconf-pkg-config fontconfig-devel libxcb-devel libxkbcommon-devel`. On Debian or Ubuntu, CI installs `pkg-config libfontconfig1-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev`. X11 or XWayland is recommended for reliable positioning and always-on-top.
-- **Windows:** Embedding the app icon in `sticky-notes.exe` needs the Windows SDK's `rc.exe` (MSVC toolchain) or `windres` (GNU toolchain, e.g. mingw-w64 binutils when cross-compiling from Linux).
-- **Icons:** Regenerating the icons needs Python 3 and ImageMagick 7 with librsvg.
-- **Commit tooling:** Node.js 24 or newer and the pnpm version declared in [`package.json`](./package.json) (with Corepack: `corepack enable`). Run `pnpm install` to set up the hooks: they run Commitlint on the commit message and `cargo fmt` on staged Rust files.
+- **Linux:** A C compiler, `pkg-config`, and Fontconfig development headers. On Fedora, run `sudo dnf install gcc pkgconf-pkg-config fontconfig-devel`. On Debian or Ubuntu, run `sudo apt install build-essential pkg-config libfontconfig-dev`.
+- **Windows:** For the MSVC Rust toolchain, select the **Desktop development with C++** workload and the Windows SDK in [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/). The SDK's `rc.exe` embeds the app icon in `sticky-notes.exe`. A cross build from Linux needs `windres` (mingw-w64 binutils) for the icon.
+- **macOS:** Use Xcode or install the standalone Command Line Tools with `xcode-select --install`.
+- **Icons:** Python 3 and ImageMagick 7 with librsvg, only to regenerate the icons.
+- **Commit tooling:** Node.js 24 or newer and the pnpm version declared in [`package.json`](./package.json). Run `pnpm install` to set up the commit tooling and hooks. The hooks run Commitlint on the commit message and `cargo fmt` on staged Rust files.
+
+On Linux, X11 or XWayland is recommended for reliable positioning and always-on-top (see [Linux: X11 and Wayland](#linux-x11-and-wayland)).
 
 ### Run and build locally
 
@@ -99,39 +100,35 @@ cargo build --release # Build the release executable
 cargo run --release   # Run the release build
 ```
 
-The release executable is `target/release/sticky-notes` (`target/release/sticky-notes.exe` on Windows).
+The release executable is `target/release/sticky-notes` (`target/release/sticky-notes.exe` on Windows). It includes the interface and the window icon.
+
+On Linux, `cargo portable` builds an x86-64 executable for glibc 2.31 or newer at `target/x86_64-unknown-linux-gnu/release/sticky-notes`. Install Zig 0.14.1 (the version CI uses, for example with `python3 -m pip install --user ziglang==0.14.1`) and run `cargo install --locked cargo-zigbuild` before using the alias. At run time, that executable still needs the distribution's Fontconfig, X11/XCB, and xkbcommon libraries.
 
 ### Install locally
 
-The icon source is `assets/icons/sticky-notes.svg`. Running windows show it in the taskbar and title bar on Windows and X11. Launchers, docks and Wayland sessions read it from each platform's install format:
+Launchers, docks and Wayland sessions read the app icon from each platform's install format:
 
 | Platform | How to install | Icon source |
 | --- | --- | --- |
-| Linux | `cargo build --release`, then `packaging/linux/install.sh` (per user, into `~/.local`) or `sudo packaging/linux/install.sh /usr/local`. Remove with `--uninstall [PREFIX]`. | `sticky-notes.desktop` and hicolor icons (SVG + PNG, 16–512 px) |
+| Linux | `cargo build --release`, then `packaging/linux/install.sh` (per user, into `~/.local`) or `sudo packaging/linux/install.sh /usr/local`. Remove with `packaging/linux/install.sh --uninstall [PREFIX]`. | `sticky-notes.desktop` and hicolor icons (SVG + PNG, 16–512 px) |
 | Windows | `cargo build --release`. The icon is embedded in `sticky-notes.exe`. | `sticky-notes.ico` (16–256 px), via `winresource` |
-| macOS | `cargo build --release`, then `packaging/macos/bundle-app.sh` creates `Sticky Notes.app`. `cargo bundle --release` does the same from `package.metadata.bundle`. | `sticky-notes.icns` (16–1024 px) |
+| macOS | `cargo build --release`, then `packaging/macos/bundle-app.sh` creates `target/release/Sticky Notes.app`. | `sticky-notes.icns` (16–1024 px) |
 
-On Linux, the launcher starts the installed copy in `~/.local/bin`, not `target/release`: rerun `packaging/linux/install.sh` after rebuilding.
+On Linux, the launcher starts the installed copy, not `target/release`: rerun `packaging/linux/install.sh` after rebuilding.
 
-### Portable Linux build and packages
+### Linux packages
 
-`cargo portable` builds an x86-64 executable for glibc 2.31 or newer (Ubuntu 20.04, Debian 11, Fedora 32, and later) at `target/x86_64-unknown-linux-gnu/release/sticky-notes`. A plain `cargo build --release` binary requires a glibc at least as new as the build machine's. Install the tools once:
-
-```bash
-cargo install --locked cargo-zigbuild cargo-generate-rpm
-python3 -m pip install --user ziglang==0.14.1   # the Zig version CI uses
-```
-
-After `cargo portable`, build the packages from that binary:
+Build `cargo portable` first. The packages contain that executable, so they run on glibc 2.31 or newer.
 
 ```bash
-cargo generate-rpm --target x86_64-unknown-linux-gnu   # target/x86_64-unknown-linux-gnu/generate-rpm/
-packaging/linux/package-deb.sh                          # dist/sticky-notes_<version>_amd64.deb, needs dpkg-dev
+cargo install --locked cargo-generate-rpm             # once
+cargo generate-rpm --target x86_64-unknown-linux-gnu  # target/x86_64-unknown-linux-gnu/generate-rpm/
+packaging/linux/package-deb.sh                        # dist/sticky-notes_<version>_amd64.deb
 ```
 
-The portable binary still needs the distro's Fontconfig, X11/XCB, and xkbcommon libraries at run time.
+`package-deb.sh` needs `dpkg-deb` and `dpkg-shlibdeps` (the `dpkg-dev` package on Debian or Ubuntu).
 
-## Useful commands
+### Useful commands
 
 Run the same checks as [CI](./.github/workflows/ci.yml) from the repository root.
 
@@ -141,11 +138,11 @@ cargo clippy --all-targets -- -D warnings
 cargo test --locked
 ```
 
-The default test suite runs headless and never reads or modifies your personal notes.
+The default test suite runs without a graphical session and never reads or modifies your notes.
 
 - `cargo fmt` applies Rust formatting.
 - `STICKY_NOTES_SCREENSHOT_DIR=/tmp/sticky-notes-preview cargo test --test ui_interactions` exports paper-window visual fixtures as PPM images.
 - `cargo build && python3 tests/native_desktop.py` runs an opt-in smoke test with **real native windows** on an X11/XWayland desktop. It needs Python 3, libX11, libXtst and libXrandr, uses a temporary configuration directory, and closes only its own windows.
-- `python3 scripts/generate_icons.py` regenerates the PNG, ICO and ICNS icons after you edit `assets/icons/sticky-notes.svg`.
+- `python3 scripts/generate_icons.py` regenerates the PNG, ICO and ICNS icons from `assets/icons/sticky-notes.svg`.
 - `pnpm commit` opens the Conventional Commits prompts after you stage your changes.
 - `gh workflow run build.yml` runs the [Build](./.github/workflows/build.yml) workflow, which attaches every package to that run.
