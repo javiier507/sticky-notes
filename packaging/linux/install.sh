@@ -23,7 +23,7 @@ SHARE="$PREFIX/share"
 ICONS="$SHARE/icons/hicolor"
 SIZES="16 24 32 48 64 128 256 512"
 
-refresh_caches() {
+refresh_icon_cache() {
     # GTK trusts an icon-theme.cache while the theme folder looks unchanged, so
     # an existing (often stale, created by another app) cache would hide the new
     # icon. Rebuild it when present, but never create one: a cache that other
@@ -34,6 +34,9 @@ refresh_caches() {
     if [ -f "$ICONS/icon-theme.cache" ] && command -v gtk-update-icon-cache >/dev/null 2>&1; then
         gtk-update-icon-cache -q -t -f "$ICONS" 2>/dev/null || true
     fi
+}
+
+refresh_desktop_database() {
     if command -v update-desktop-database >/dev/null 2>&1; then
         update-desktop-database -q "$SHARE/applications" 2>/dev/null || true
     fi
@@ -44,7 +47,8 @@ if [ "$uninstall" -eq 1 ]; then
     for size in $SIZES; do
         rm -f "$ICONS/${size}x${size}/apps/$APP.png"
     done
-    refresh_caches
+    refresh_icon_cache
+    refresh_desktop_database
     echo "Removed $APP from $PREFIX"
     exit 0
 fi
@@ -55,15 +59,23 @@ if [ ! -x "$BINARY" ]; then
     exit 1
 fi
 
-install -Dm755 "$BINARY" "$PREFIX/bin/$APP"
-# Point the launcher at the installed binary so it works without PATH changes.
-mkdir -p "$SHARE/applications"
-sed "s|^Exec=.*|Exec=\"$PREFIX/bin/$APP\"|" "$ROOT/packaging/linux/$APP.desktop" > "$SHARE/applications/$APP.desktop"
-chmod 644 "$SHARE/applications/$APP.desktop"
+# Icons first and the launcher last: the desktop (e.g. GNOME Shell) reloads the
+# app as soon as its .desktop file changes, and an icon missing at that moment
+# can leave a stale or generic icon cached in the shell.
 install -Dm644 "$ROOT/assets/icons/$APP.svg" "$ICONS/scalable/apps/$APP.svg"
 for size in $SIZES; do
     install -Dm644 "$ROOT/assets/icons/png/$APP-$size.png" "$ICONS/${size}x${size}/apps/$APP.png"
 done
-refresh_caches
+refresh_icon_cache
+install -Dm755 "$BINARY" "$PREFIX/bin/$APP"
+
+# Point the launcher at the installed binary so it works without PATH changes,
+# and replace it atomically so it is never read half-written.
+mkdir -p "$SHARE/applications"
+DESKTOP="$SHARE/applications/$APP.desktop"
+sed "s|^Exec=.*|Exec=\"$PREFIX/bin/$APP\"|" "$ROOT/packaging/linux/$APP.desktop" > "$DESKTOP.tmp"
+chmod 644 "$DESKTOP.tmp"
+mv -f "$DESKTOP.tmp" "$DESKTOP"
+refresh_desktop_database
 
 echo "Installed $APP into $PREFIX"
